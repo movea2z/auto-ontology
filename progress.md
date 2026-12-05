@@ -10,11 +10,12 @@
 - Hermetic fix for `test_connection_string_prefers_aurora` (env install/restore) — adjacent pre-existing bug, same file.
 - Verification: targeted run `auto_ontology/vdb/tests` + embedding tests → **82 passed, 0 skipped** (zero skips = Postgres-backed tests really ran; empirical proof of `vector(1024)` + plain HNSW + Index Scan on local pg17). Full backend gate: 20 failed / 2465 passed / 145 skipped — **all 20 failures pre-existing**, proven by stash-and-rerun on clean HEAD (18× kumo `ModuleNotFoundError: kumo_relational_client`, 1× semantic_fk `PoolTimeout`, 1× licensing SPDX headers on untouched files). Ruff check + format clean on all touched files.
 - Plan docs updated: `CLOUDFLARE-REWRITE-PLAN.md` (phase status, task 4/11–13, Phase 7 provisioning), `task_plan.md`, `findings.md`.
-- New Postgres `onto` provisioned + migrated: PG 18.6 (host-installed; this machine is the tunnel origin), Alembic head `99d4d343dd0b` (7 revisions), 35 tables + 1 view, `pg_trgm`. `.env` `POSTGRES_*` re-pointed to `127.0.0.1:5433/onto` (backup `/tmp/env.bak-*`).
-- **Cloudflare tunnel route verified** (user request): Access service token `onto-local` + `non_identity` policy on the `onto-db` app; `cloudflared access tcp --hostname onto-db.movea2z.com --url 127.0.0.1:15433` (bg service `onto-db-tunnel`; creds via `TUNNEL_SERVICE_TOKEN_*` env vars, staged `/tmp/onto_access.env` mode 600, kept out of `ps`). Verified through the tunnel: psql **and** the app path (SQLAlchemy `get_engine()` → PG 18.6 / `onto` / alembic head). Negative test: no token → `websocket: bad handshake` (Access enforced). `.env` stays on direct `5433` — this box is the origin, and the tunnel listener dies with its bg process.
-- Hyperdrive untouched (additive approach): config `onto` (`b28912b5…`) unmodified; `onto-hyperdrive` token last_seen 07:08:58Z. Probe worker `onto-db-probe` now returns 404 (error 1042) and is absent from the account's script list — it was live earlier today; not re-deployed (no instruction). Hyperdrive→origin path inferred healthy: config unchanged, origin reachable, token authenticated.
+- New Postgres `onto` provisioned + migrated: PG 18.6 (host-installed; this machine is the tunnel origin), Alembic head `99d4d343dd0b` (7 revisions), 35 tables + 1 view, `pg_trgm`. `.env` `POSTGRES_*` initially pointed at `127.0.0.1:5433/onto` (direct; backup `/tmp/env.bak-*`), later repointed to `15433` (tunnel — see next bullet).
+- **Cloudflare tunnel route verified** (user request): Access service token `onto-local` + `non_identity` policy on the `onto-db` app; `cloudflared access tcp --hostname onto-db.movea2z.com --url 127.0.0.1:15433` (bg service `onto-db-tunnel`; creds via `TUNNEL_SERVICE_TOKEN_*` env vars, staged `/tmp/onto_access.env` mode 600, kept out of `ps`). Verified through the tunnel: psql **and** the app path (SQLAlchemy `get_engine()` → PG 18.6 / `onto` / alembic head). Negative test: no token → `websocket: bad handshake` (Access enforced). **`.env` repointed `5433` → `15433`** (user-approved; backup `/tmp/env.bak-repoint-*`) — local dev/alembic/tests now depend on the `onto-db-tunnel` bg process staying up.
+- Hyperdrive untouched (additive approach): config `onto` (`b28912b5…`) unmodified; `onto-hyperdrive` token last_seen 07:08:58Z. Probe worker `onto-db-probe` had been deleted (404 / error 1042); **recreated from scratch under `workers/probe/`** (original source unrecoverable — not in repo or session history) and redeployed via wrangler with the cf-CLI OAuth token: version `2ead7f96-cb02-4efc-b6bb-7fd1403ac814`, live JSON `{"db":"onto","usr":"onto","pg_version":"18.6","alembic_head":"99d4d343dd0b","tables":"35","pgvector":"0"}`. Redeploy: `cd workers/probe && CLOUDFLARE_API_TOKEN="$(/home/sgoje/.omp/bin/cf-token.sh)" npx wrangler deploy`.
 - `semantic_fk` PoolTimeout root-caused (pre-existing, environmental, out of scope): `.env` `CONNECTION_STRINGS` demo DSN → docker pg17 `FATAL: password authentication failed for user "user"` → 30s pool retry → `PoolTimeout`; the `wideworldimporters` DB does not exist in docker pg17.
 - Cleared stale `POSTGRES_*` shell exports (`postgres`/`change-me`) polluting the persistent bash session and test runs.
+- **Task-4 work committed** (user-approved): `96626a2016` feat(vdb): 1024-dim Matryoshka embeddings (10 files, excludes `omp-linux-x64`); `9161975b09` feat(workers): onto-db-probe Worker (4 files, `node_modules` gitignored).
 
 ### Blocked
 - Task 4 live probe: needs a valid `EMBED_API_KEY` (current placeholder → 403).
@@ -25,8 +26,8 @@
 ### Next steps
 1. User: install pgvector on `onto` (above) → run `test_vector_index.py` against it.
 2. Obtain valid `EMBED_API_KEY` → live-probe `dimensions=1024`, close task 4.
-3. Commit task-4 work (10 uncommitted files on `main` @ `716315e7`; exclude `omp-linux-x64`).
-4. Phase 7: provision Vectorize indexes (1,024-dim, cosine), R2, D1/KV (Hyperdrive `onto` already exists); then Phase 2 tasks 11–13 → Phase 5 → Phase 3/4/6.
+3. Phase 7: provision Vectorize indexes (1,024-dim, cosine), R2, D1/KV (Hyperdrive `onto` + probe worker done); then Phase 2 tasks 11–13 → Phase 5 → Phase 3/4/6.
+4. Keep `onto-db-tunnel` alive across reboots (creds in `/tmp` don't survive) or move to a systemd unit.
 
 ## 2026-11-24
 
