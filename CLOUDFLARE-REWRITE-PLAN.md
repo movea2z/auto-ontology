@@ -28,8 +28,12 @@ only after removing the Python backend's direct dependencies on that state.
 
 Vectorize retrieval is validated at 1,024 dims (recall gate passed, Phase 2 task 13), the
 deletion round-trip is proven live, and the semantic compile has run end-to-end against
-Vectorize (Phase 2 task 11) — the default-backend switch itself remains a Phase 6 cutover
-decision.
+Vectorize (Phase 2 task 11). As of 2026-12-05 Vectorize is the **active backend in the
+development environment**: `AUTO_ONTOLOGY_VDB_BACKEND=vectorize`, `CLOUDFLARE_ACCOUNT_ID`,
+and `CLOUDFLARE_API_TOKEN` live in the gitignored `.env` (all three documented, commented
+out, in `.env.example`), and a cutover smoke test passed — retriever singletons build
+`VectorizeVDB` and live filtered queries succeed on both collections. The code default stays
+`postgres`; flipping it remains the Phase 6 cutover decision.
 
 ---
 
@@ -40,7 +44,7 @@ decision.
 | Edge API & Auth | Needs global distribution | Workers; Better Auth storage migration remains open |
 | Agent Runtime | Existing subprocess-based Python execution | **Containers (Python)** bound to **Durable Objects** |
 | Catalog Graph | Existing PostgreSQL schema and SQLAlchemy DAL | Managed Postgres while a native migration is unimplemented |
-| Semantic Search | 1,024-dimensional embeddings (Matryoshka truncation of the model's 2,048) | Both backends store identical float32 vectors; Vectorize provisioned + recall-validated 2026-12-05 |
+| Semantic Search | 1,024-dimensional embeddings (Matryoshka truncation of the model's 2,048) | Both backends store identical float32 vectors; Vectorize provisioned, recall-validated, and active in the dev `.env` (2026-12-05) |
 | Ingestion Engine | Native drivers, continuous daemons | **Cron → Queue → Container** (stateless batch pollers) |
 | Unstructured Assets | High egress on external buckets | **R2** |
 | Sessions / caches / rate limits | — | **D1 / KV** |
@@ -297,9 +301,11 @@ scattered across the build phases.
    caching for frontend authentication and other read-after-write operations.
    Supply the Hyperdrive ID through `CLOUDFLARE_HYPERDRIVE_ID` at frontend
    build/deployment; keep origin credentials in Hyperdrive, not the repository.
-2. **Unblocked (strategy chosen):** provision two Vectorize indexes at **1,024 dimensions**
-   with cosine metric, matching `EmbedParams.dimensions`; re-embed both collections before
-   cutover.
+2. **Provision two Vectorize indexes — DONE (2026-12-05).** `data_objects_layer` +
+   `semantic_layer` provisioned at **1,024 dimensions**, cosine metric, matching
+   `EmbedParams.dimensions` (`workers/provision-vectorize.sh`); both collections
+   re-embedded and verified (task 6). The backend is active in the dev `.env`; production
+   cutover is task 7.
 3. **Provision R2** (blobs) and **D1/KV** (sessions, rate-limit counters, short-lived caches).
 4. **Inject Cloudflare Secrets** via `wrangler secret put` (agent secret, Aurora/DB keys, LLM/
    prediction keys) and forward them into the Container via `CONTAINER_ENV_SECRETS`; set

@@ -66,8 +66,8 @@ Auto Ontology uses NVIDIA NIM endpoints for inference — either the hosted
 self-hosted NIMs. The defaults in `.env.example` are:
 
 - **LLM:** `nvidia/nemotron-3.5-lightning-30b-a3b`
-- **Embeddings:** `nvidia/nemotron-3-embed-1b`
-- **Reranking:** `nvidia/llama-nemotron-rerank-vl-1b-v2`
+- **Embeddings:** `nvidia/nemotron-3.5-embed-1b`
+- **Reranking:** `nvidia/nemotron-3.5-rerank-8b`
 
 The endpoints and models are configured via the `DEFAULT_MODELS_ENDPOINT`, `DEFAULT_MODELS_MODEL`,
 `EMBED_ENDPOINT`, and `EMBED_MODEL` environment variables and require a
@@ -418,7 +418,7 @@ NVIDIA NIM on [build.nvidia.com](https://build.nvidia.com):
 | --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `REASONING`     | `nvidia/nemotron-3.5-lightning-30b-a3b` | Builds the ontology (terms, relationships, SQL attributes), writes each answer's SQL and explanation, and grades answerability |
 | `NON_REASONING` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Runs the agent's faster steps: question intent, entity extraction, candidate selection, and SQL checks and repair              |
-| `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in pgvector, and matches each question to them                              |
+| `EMBED`         | `nvidia/nemotron-3.5-embed-1b`          | Indexes tables, columns, terms, and SQL attributes in the vector store (pgvector or Cloudflare Vectorize), and matches each question to them |
 | `RERANK`        | `nvidia/nemotron-3.5-rerank-8b`         | Ranks candidate tables when compilation builds bridge-table SQL attributes                                                     |
 
 To use self-hosted NIM or any OpenAI-compatible endpoint, set
