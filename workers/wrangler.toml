@@ -30,7 +30,6 @@ compatibility_date = "2026-11-13"
 
   [containers.observability]
     enabled = true
-    target_instance_percentage = 25
 
 # --- Per-user Durable Object -----------------------------------------------
 # One DO and Container per authenticated user, keyed by the Worker.

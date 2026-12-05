@@ -3,6 +3,9 @@ import { bindings, defineConfig, defineWorker } from 'cf/config';
 const hyperdriveId = process.env.CLOUDFLARE_HYPERDRIVE_ID;
 if (!hyperdriveId) throw new Error('CLOUDFLARE_HYPERDRIVE_ID is required to build the Worker');
 
+const kvCacheId = process.env.CLOUDFLARE_KV_CACHE_ID;
+if (!kvCacheId) throw new Error('CLOUDFLARE_KV_CACHE_ID is required to build the Worker');
+
 export default defineConfig({
 	worker: defineWorker({
 		name: 'auto-ontology',
@@ -17,7 +20,7 @@ export default defineConfig({
 		env: {
 			ASSETS: bindings.assets(),
 			IMAGES: bindings.images(),
-			VINEXT_KV_CACHE: bindings.kv(),
+			VINEXT_KV_CACHE: bindings.kv({ id: kvCacheId }),
 			AUTH_SECRET: bindings.secret(),
 			APP_URL: bindings.secret(),
 			HYPERDRIVE: bindings.hyperdrive({ id: hyperdriveId }),
