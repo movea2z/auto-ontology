@@ -16,18 +16,25 @@
 - `semantic_fk` PoolTimeout root-caused (pre-existing, environmental, out of scope): `.env` `CONNECTION_STRINGS` demo DSN → docker pg17 `FATAL: password authentication failed for user "user"` → 30s pool retry → `PoolTimeout`; the `wideworldimporters` DB does not exist in docker pg17.
 - Cleared stale `POSTGRES_*` shell exports (`postgres`/`change-me`) polluting the persistent bash session and test runs.
 - **Task-4 work committed** (user-approved): `96626a2016` feat(vdb): 1024-dim Matryoshka embeddings (10 files, excludes `omp-linux-x64`); `9161975b09` feat(workers): onto-db-probe Worker (4 files, `node_modules` gitignored).
+- **Phase 7 go-live — gateway deployed**: `auto-ontology-agent-gateway` version `3ca8fcac-abcf-475a-b004-5bbb0bf94996` (container image built + pushed from repo-root Dockerfile; DO `AgentDo` created). Blocker fixed: removed `target_instance_percentage = 25` from `workers/wrangler.toml` (wrangler 4.168 rejects instance targeting for DO-managed Containers). `CLOUDFLARE_AGENT_SECRET` set via stdin pipe (value in `/tmp/onto_agent_secret`, 0600). Tier-1 smoke **4/4 PASS** (`/health` 200; no-auth / bad-secret / no-identity → 401). Tier-2 e2e skipped — container→DB path is a known gap (see Blocked).
+- **Vectorize provisioned**: `data_objects_layer` + `semantic_layer` (1,024-dim, cosine) via `workers/provision-vectorize.sh`.
+- **KV provisioned + wired**: namespace `auto-ontology-vinext-cache` (`1686796e198d4907a2f811ff087f018c`); `frontend/cloudflare.config.ts` now requires `CLOUDFLARE_KV_CACHE_ID` env (mirrors `CLOUDFLARE_HYPERDRIVE_ID`) and binds `VINEXT_KV_CACHE` with the id — vinext generates the binding without an id and wrangler deploy fails without one.
+- **Frontend deployed**: `CREATE SCHEMA frontend` + `prisma db push` against `onto` (tunnel). Bootstrap admin seeded directly (throwaway script mirroring `auth/seed-admin.ts`; email `sandeep.goje@gmail.com`, password `/tmp/onto_admin_password` 0600) — the Worker has no `AUTO_ONTOLOGY_ADMIN_*` bindings, so `instrumentation.ts` seeding is a no-op in production. First `vinext-cloudflare deploy` failed: brand-new Worker + required secrets → `cf deploy` refuses (wrapper has no `--secrets-file` passthrough). Workaround: `cf deploy --prebuilt --secrets-file` with dotenv file `/tmp/onto_frontend_secrets` (0600: `AUTH_SECRET`, `APP_URL`, `AGENT_GATEWAY_URL`, `CLOUDFLARE_AGENT_SECRET`). Deployed `https://auto-ontology.sandeep-goje.workers.dev` version `ff09ccd5-8d21-465b-8ffb-667921c4a0bb`; bindings KV + Hyperdrive + 4 secrets.
+- **Deployed verification**: `/` 200, `/login` 200, `/api/auth/get-session` 200; **email sign-in 200 with `role: "admin"`** — proves Worker → Hyperdrive → Access tunnel → `onto` end-to-end (closes the "deployed connectivity unverified" gap for `onto`; Aurora N/A).
 
 ### Blocked
 - Task 4 live probe: needs a valid `EMBED_API_KEY` (current placeholder → 403).
-- Phase 2 tasks 11–13: pending live Vectorize provisioning (Phase 7) + Cloudflare credentials.
+- Phase 2 tasks 11–13: Vectorize indexes now live; still blocked on a valid `EMBED_API_KEY` (placeholder → 403) and ingested data (re-embed happens at first ingest).
+- **Frontend Tier-2 agent e2e (container → `onto`)**: container receives raw env only; Hyperdrive is Workers-only and `onto-db.movea2z.com` is Access HTTP-front (443 only) — no raw PG TCP from the container. e2e expected FAIL until a cloudflared sidecar or equivalent lands (out of current scope).
 - Phase 3/4 deployed validation: OPEN.
 - pgvector on `onto`: PG18 has no `vector` extension; `postgresql-18-pgvector` (0.8.1-2) is in apt but needs sudo. User action: `sudo apt install postgresql-18-pgvector` + `CREATE EXTENSION vector`. Until then the vdb path (`init_vectorstore_table`, `test_vector_index.py`) cannot run against `onto`.
 
 ### Next steps
-1. User: install pgvector on `onto` (above) → run `test_vector_index.py` against it.
-2. Obtain valid `EMBED_API_KEY` → live-probe `dimensions=1024`, close task 4.
-3. Phase 7: provision Vectorize indexes (1,024-dim, cosine), R2, D1/KV (Hyperdrive `onto` + probe worker done); then Phase 2 tasks 11–13 → Phase 5 → Phase 3/4/6.
-4. Keep `onto-db-tunnel` alive across reboots (creds in `/tmp` don't survive) or move to a systemd unit.
+1. User: install pgvector on `onto` (`sudo apt install postgresql-18-pgvector` + `CREATE EXTENSION vector`) → run `test_vector_index.py` against it.
+2. Obtain valid `EMBED_API_KEY` → live-probe `dimensions=1024`, close task 4; re-embed at first ingest (Phase 5).
+3. Phase 2 tasks 11–13 unblocked on the Vectorize side; Phase 3/4 deployed validation: gateway Tier-1 ✓, frontend sign-in ✓, agent e2e OPEN (container→DB gap).
+4. Keep `onto-db-tunnel` alive across reboots (systemd unit recommended; `/tmp` creds don't survive).
+5. Copy `/tmp/onto_admin_password`, `/tmp/onto_agent_secret`, `/tmp/onto_auth_secret` into a password manager before `/tmp` is cleared.
 
 ## 2026-11-24
 

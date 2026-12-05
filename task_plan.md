@@ -21,14 +21,14 @@ Status as of 2026-12-05.
 
 ## Phase 3 — Agent runtime (Container + DO)
 - [ ] 10. Package FastAPI + LangGraph into Docker image — prototype done
-- [ ] 11. Gateway prototype: per-user DO starts Python Container, streams responses — prototype done; deployed validation OPEN
-- [ ] 12. Frontend Worker authenticates users, supplies gateway secret + trusted user ID; gateway verifies secret, forwards SSO subject tokens — prototype done; secret provisioning OPEN
+- [ ] 11. Gateway prototype: per-user DO starts Python Container, streams responses — prototype done; deployed 2026-12-05 (v`3ca8fcac`), Tier-1 smoke 4/4 PASS; Tier-2 e2e OPEN (container→DB gap)
+- [ ] 12. Frontend Worker authenticates users, supplies gateway secret + trusted user ID; gateway verifies secret, forwards SSO subject tokens — prototype done; secret provisioning DONE 2026-12-05 (gateway + frontend Workers)
 - [ ] 13. Wire LLM/embedding calls to Workers AI or keep OpenAI/Kumo via egress — prototype done; deployed validation OPEN
 
 ## Phase 4 — Frontend (App Router → Cloudflare via vinext)
 - [ ] 14. vinext build toolchain — DONE, verified (tsc + vite build)
 - [ ] 15. Frontend data routes restored (acronyms, analytics, conversations, custom-prompts, configurations/*) — restored; deployed verification OPEN
-- [ ] 16. Authentication and storage — OPEN: Better Auth + Prisma via HYPERDRIVE binding; disable Hyperdrive query caching; per-invocation Prisma clients; separate Cloudflare Prisma client; first-admin bootstrap; deployed connectivity to Aurora unverified; D1 migration deferred
+- [ ] 16. Authentication and storage — Better Auth + Prisma via HYPERDRIVE binding; disable Hyperdrive query caching; per-invocation Prisma clients; separate Cloudflare Prisma client. First-admin bootstrap DONE 2026-12-05 (seeded directly against `onto`; Worker has no admin env bindings). Deployed connectivity VERIFIED 2026-12-05: sign-in 200 via Hyperdrive → tunnel → `onto` (Aurora N/A). D1 migration deferred
 - [ ] 17. Agent streaming (SSE) — prototype: chat Route Handlers forward via `frontend/lib/containerProxy.ts`; runtime streaming/cancellation/e2e auth OPEN
 
 ## Phase 5 — Ingestion (event-driven, no daemons)
@@ -40,10 +40,10 @@ Status as of 2026-12-05.
 - [ ] 19. Catalog read-after-write freshness tests under Hyperdrive TTLs; retrieval-recall vs pgvector baseline (1,024-dim float32 on both sides) — not started
 
 ## Phase 7 — Deployment (go-live)
-- [ ] 1. Provision Hyperdrive (task 5) — config `onto` exists (`b28912b5…`, origin `onto-db.movea2z.com` via Access tunnel, caching disabled, limit 60); Worker bindings + secrets not started
-- [ ] 2. Provision two Vectorize indexes (1,024-dim, cosine) — unblocked (strategy chosen); pending Cloudflare credentials
-- [ ] 3. Provision R2 + D1/KV — not started
-- [ ] 4. Inject Cloudflare Secrets via `wrangler secret put`; forward into Container via `CONTAINER_ENV_SECRETS`; set `CONTAINER_ENABLE_INTERNET` — not started
-- [ ] 5. Deploy Worker gateway (`wrangler deploy`); run `workers/smoke-test.sh` + `workers/provision-vectorize.sh` — not started
+- [x] 1. Provision Hyperdrive (task 5) — DONE 2026-12-05: config `onto` (`b28912b5…`, origin `onto-db.movea2z.com` via Access tunnel, caching disabled); bound as `HYPERDRIVE` on frontend Worker; sign-in verified end-to-end via Hyperdrive → tunnel → `onto`
+- [x] 2. Provision two Vectorize indexes (1,024-dim, cosine) — DONE 2026-12-05: `data_objects_layer`, `semantic_layer` via `workers/provision-vectorize.sh`
+- [x] 3. Provision D1/KV — KV namespace `auto-ontology-vinext-cache` (`1686796e…`) created + wired via `CLOUDFLARE_KV_CACHE_ID` in `cloudflare.config.ts`; R2 skipped (no code refs until Phase 5)
+- [x] 4. Inject Cloudflare Secrets — gateway `CLOUDFLARE_AGENT_SECRET` done; frontend `AUTH_SECRET`/`APP_URL`/`AGENT_GATEWAY_URL`/`CLOUDFLARE_AGENT_SECRET` via `cf deploy --secrets-file` (new-Worker bootstrap); `CONTAINER_ENV_SECRETS` + `CONTAINER_ENABLE_INTERNET` already in `workers/wrangler.toml`
+- [~] 5. Deploy Worker gateway + smoke — gateway deployed (v`3ca8fcac`), Tier-1 smoke 4/4 PASS; Tier-2 e2e OPEN (container→DB gap); frontend deployed (v`ff09ccd5`), routes + sign-in verified
 - [ ] 6. Re-embed into Vectorize; recall comparison vs pgvector baseline — not started
 - [ ] 7. Rollout with rollback (task 20) — not started

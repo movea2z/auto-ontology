@@ -33,7 +33,7 @@
 - `frontend/app/api/health/route.ts`: liveness probe (Postgres check).
 - 13 routes touch `prisma.` directly: acronyms, analytics, conversations, custom-prompts, configurations/*, health, sso-providers.
 - Verified: `tsc --noEmit` and `vite build` (`build:vinext`) exit 0.
-- Deployed verification OPEN.
+- Deployed verification 2026-12-05: Worker live (`ff09ccd5`), `/` + `/login` + `/api/auth/get-session` 200, email sign-in 200 `role:"admin"` via Hyperdrive → tunnel → `onto`. Data routes + agent streaming e2e still OPEN.
 
 ## Phase 5 — Ingestion
 - Not started. `IntervalScheduler` daemons → Cron → Worker → Queue → Container bridge.
@@ -41,8 +41,12 @@
 ## Phase 6 — Verify & cut over
 - Not started.
 
-## Phase 7 — Deployment
-- Not started except Hyperdrive config `onto` — see Infra section below. Provisioning consolidated here.
+## Phase 7 — Deployment (go-live, 2026-12-05)
+- **Gateway**: `auto-ontology-agent-gateway` v`3ca8fcac` deployed; container image built/pushed; DO `AgentDo`; `CLOUDFLARE_AGENT_SECRET` set; Tier-1 smoke 4/4. Blocker fixed: `target_instance_percentage` removed from `workers/wrangler.toml` (wrangler 4.168 rejects it for DO-managed Containers).
+- **Vectorize**: `data_objects_layer` + `semantic_layer` (1,024-dim, cosine) live. **KV**: `auto-ontology-vinext-cache` (`1686796e…`) wired via required `CLOUDFLARE_KV_CACHE_ID` env in `frontend/cloudflare.config.ts` (vinext generates the binding without an id → deploy fails without it).
+- **Frontend**: `https://auto-ontology.sandeep-goje.workers.dev` v`ff09ccd5` deployed; `CREATE SCHEMA frontend` + `prisma db push` on `onto`; bootstrap admin seeded directly (Worker lacks `AUTO_ONTOLOGY_ADMIN_*` bindings → `instrumentation.ts` seeding is a no-op in prod). `/`, `/login`, `/api/auth/get-session` 200; email sign-in 200 `role:"admin"` → Hyperdrive → tunnel → `onto` proven.
+- **Gotcha (new-Worker bootstrap)**: `vinext-cloudflare deploy` runs `cf deploy --prebuilt` with no `--secrets-file` passthrough; `cf deploy` refuses a brand-new Worker whose required secrets are unset (chicken-and-egg). Workaround: build once via the wrapper, then `cf deploy --prebuilt --secrets-file <dotenv>` directly (secrets persist on the script; later `pnpm deploy:vinext` runs fine).
+- **Open**: Tier-2 agent e2e — container gets raw env only, Hyperdrive is Workers-only, `onto-db.movea2z.com` is Access HTTP-front (443 only) → no raw PG TCP from container; expected FAIL until cloudflared sidecar or equivalent.
 
 ## Infra — onto Postgres + Access tunnel + Hyperdrive (2026-12-05)
 - New Postgres: self-hosted **PostgreSQL 18.6** (Ubuntu), DB `onto`, on `beast-01-web` — this machine **is** the tunnel origin. Alembic applied to head `99d4d343dd0b` (7 revisions `c778a7d94c20 → 99d4d343dd0b`); 35 base tables + 1 view in `public` (`information_schema.tables` counts the view → 36); `pg_trgm` present; **no pgvector** (PG18 needs `postgresql-18-pgvector`, apt candidate 0.8.1-2, sudo required).
