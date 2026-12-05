@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
+# All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# onto-db-probe — Hyperdrive→origin health check for the `onto` Postgres.
+# GET / returns JSON: db, user, PG version, alembic head, table count,
+# pgvector presence. Deploy: CLOUDFLARE_API_TOKEN=<cf-token> wrangler deploy
+
+name = "onto-db-probe"
+main = "src/index.ts"
+compatibility_date = "2026-12-05"
+compatibility_flags = ["nodejs_compat"]
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "b28912b58c8a4178ab04292935e32aa0"
