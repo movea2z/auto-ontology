@@ -8,17 +8,11 @@ Nothing fails when it isn't: the same rows come back, in the same order, just
 slowly. Measured on 51,200 rows the difference was 175ms versus 0.36ms, and the
 only place it shows up is a latency graph. So the assertion is on the *plan*.
 
-Two ways to get this wrong, and both look fine until you read a plan:
-
-* **Indexing the cast instead of the column.** pgvector caps HNSW at 2000
-  dimensions for ``vector`` and the model emits 2048, so the tempting fix is an
-  expression index on ``(embedding::halfvec(2048))``. Postgres matches an
-  expression index syntactically, and ``PGVectorStore`` emits the plain
-  ``embedding <=> $1`` -- which never matches it. Hence the column itself is
-  ``halfvec``; see ``PostgresVDB._create_vector_index``.
-* **Assuming the parameter's type has to match.** It does not: pgvector casts
-  the *parameter* (``embedding <=> ($1)::halfvec``), which is free, and the
-  index is still used.
+The column is plain ``vector`` and the index a plain HNSW index, because the
+embedder's 1024 dimensions (``EmbedParams.dimensions``) fit under pgvector's
+2000-dimension HNSW cap for ``vector``. The former ``halfvec`` workaround is
+gone -- see ``PostgresVDB._create_vector_index`` for the history of why it
+existed and why it no longer applies.
 
 ``enable_seqscan = off`` makes the check independent of table size -- at the few
 rows a fixture holds Postgres would prefer a sequential scan either way, and the
@@ -33,8 +27,7 @@ import psycopg
 import pytest
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
-
-_DIMENSIONS = 2048
+from auto_ontology.utils.embedding import _EMBED_DIMENSIONS as _DIMENSIONS
 
 
 @pytest.fixture
@@ -50,8 +43,6 @@ def collection():
         with conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             cur.execute("CREATE SCHEMA IF NOT EXISTS vdb")
-            # `vector`, exactly as langchain_postgres creates it -- the ALTER to
-            # halfvec is the thing under test, not a precondition of it.
             cur.execute(
                 f"CREATE TABLE vdb.{name} ("
                 "  langchain_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),"
@@ -76,12 +67,8 @@ def _index_the_collection(name: str) -> None:
     with psycopg.connect(get_postgres_connection_string()) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                f"ALTER TABLE vdb.{name} "
-                f"ALTER COLUMN embedding TYPE halfvec({_DIMENSIONS})"
-            )
-            cur.execute(
                 f"CREATE INDEX IF NOT EXISTS ix_hnsw_{name}_embedding "
-                f"ON vdb.{name} USING hnsw (embedding halfvec_cosine_ops)"
+                f"ON vdb.{name} USING hnsw (embedding vector_cosine_ops)"
             )
         conn.commit()
 
@@ -99,17 +86,6 @@ def _plan(name: str) -> str:
             return "\n".join(row[0] for row in cur.fetchall())
 
 
-def test_the_plain_vector_column_cannot_be_indexed(collection) -> None:
-    """The constraint the halfvec column exists to work around."""
-    with psycopg.connect(get_postgres_connection_string()) as conn:
-        with conn.cursor() as cur:
-            with pytest.raises(psycopg.errors.ProgramLimitExceeded):
-                cur.execute(
-                    f"CREATE INDEX ON vdb.{collection} "
-                    "USING hnsw (embedding vector_cosine_ops)"
-                )
-
-
 def test_search_uses_the_index(collection) -> None:
     """The store's own query shape has to reach it, not just some query."""
     assert "Index Scan" not in _plan(collection), "indexed before being indexed"
@@ -117,11 +93,3 @@ def test_search_uses_the_index(collection) -> None:
     plan = _plan(collection)
     assert "Index Scan" in plan, f"the search fell back to a scan:\n{plan}"
     assert f"ix_hnsw_{collection}_embedding" in plan
-
-
-def test_the_parameter_is_cast_not_the_column(collection) -> None:
-    """Casting the column instead would put the index out of reach again."""
-    _index_the_collection(collection)
-    plan = _plan(collection)
-    # `embedding <=> ($1)::halfvec`, not `(embedding)::halfvec <=> ...`
-    assert "(embedding)::halfvec" not in plan, f"the column is being cast:\n{plan}"

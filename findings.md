@@ -2,7 +2,7 @@
 
 ## Phase 0 — Decisions & procurement
 - Aurora available; Container + DO recommended; sleepAfter override + Hyperdrive max_age strategy set.
-- **BLOCKED:** Vectorize max 1,536 dims vs 2,048 embed. Cosine supported. No compatible strategy selected yet.
+- **Strategy selected (2026-12-05):** 1,024-dim Matryoshka truncation (`EmbedParams.dimensions`, `c4d9670c`) fits Vectorize's 1,536 cap and pgvector's 2,000-dim plain-`vector` HNSW cap. pgvector store aligned: plain `vector(1024)` + HNSW `vector_cosine_ops` (`halfvec` workaround removed); `PostgresVDB.vector_size` now defaults to `_EMBED_DIMENSIONS` (was hardcoded 2048 — 1024-dim inserts would have failed) with a consistency test pinning drift. Cosine supported by both backends. Live endpoint probe of `dimensions=1024` pending a valid `EMBED_API_KEY` (placeholder → HTTP 403).
 
 ## Phase 1 — Storage layer
 - `vdb/base.py`, `vdb/vectorize.py`, `vdb/postgres.py`, `vdb/__init__.py`, `infra/aurora.py`, `infra/postgres.py`, `vdb/tests/test_backend_abstraction.py` — committed.
@@ -12,7 +12,7 @@
 ## Phase 2 — Catalog graph migration
 - Task 8 DONE: `auto_ontology/dal/schema.py` is SQLAlchemy Core, `catalog_` prefix, text uuid ids, parent-FK containment.
 - Task 9 interface DONE: `Retriever` and `dal/reset.py` build stores via `get_data_vdb()`/`get_semantic_vdb()`; `SemanticEmbedder` bound to `get_semantic_vdb()`; `compile_semantic_layer` calls `embedder.vdb.create_index()`.
-- Tasks 11–13 remaining; blocked on task 4.
+- Tasks 11–13 remaining; strategy resolved (1,024-dim), pending live Vectorize provisioning (Phase 7).
 
 ## Phase 3 — Agent runtime
 - `workers/src/agent-gateway.ts`: authenticates frontend-server requests via `CLOUDFLARE_AGENT_SECRET`, routes by trusted user ID to `AgentDo`.
@@ -42,4 +42,13 @@
 - Not started.
 
 ## Phase 7 — Deployment
-- Not started. Provisioning consolidated here.
+- Not started except Hyperdrive config `onto` — see Infra section below. Provisioning consolidated here.
+
+## Infra — onto Postgres + Access tunnel + Hyperdrive (2026-12-05)
+- New Postgres: self-hosted **PostgreSQL 18.6** (Ubuntu), DB `onto`, on `beast-01-web` — this machine **is** the tunnel origin. Alembic applied to head `99d4d343dd0b` (7 revisions `c778a7d94c20 → 99d4d343dd0b`); 35 base tables + 1 view in `public` (`information_schema.tables` counts the view → 36); `pg_trgm` present; **no pgvector** (PG18 needs `postgresql-18-pgvector`, apt candidate 0.8.1-2, sudo required).
+- `.env` re-pointed: `POSTGRES_*` → `127.0.0.1:5433/onto/onto` (direct; backup `/tmp/env.bak-*`). Tunnel listener at `127.0.0.1:15433` (bg service `onto-db-tunnel`).
+- Tunnel recipe (verified): `TUNNEL_SERVICE_TOKEN_ID=<client_id> TUNNEL_SERVICE_TOKEN_SECRET=<secret> cloudflared access tcp --hostname onto-db.movea2z.com --url 127.0.0.1:15433`. Direct psql to the hostname does not work (Access HTTP front, 443 only; `curl /` → 403). No token → `websocket: bad handshake`. Creds staged `/tmp/onto_access.env` (0600); env vars, not CLI flags, keep the secret out of `ps`.
+- Access tokens (account `27ee4e2b…`): `onto-hyperdrive` (`6f65d5c8-…`, secret write-only, policy `2cfcc68d-…` pins its id) + `onto-local` (`a7eb5e48-1421-4612-b216-1fc50db88799`, created 2026-12-05, expires 2027-12-05, policy `6d558ccb-…`, `non_identity`). API facts: service-token **create returns `client_secret` exactly once**; `rotate` sub-endpoint returns it (immediate invalidation); PUT supports `client_secret_version` + `previous_client_secret_expires_at` (grace-period rotation). Endpoint paths: `/accounts/{id}/hyperdrive/configs` (not `/configurations`), `/accounts/{id}/access/service_tokens` (not `/access/tokens`), policies at `/accounts/{id}/access/apps/{id}/policies`.
+- Hyperdrive: config `onto` (`b28912b58c8a4178ab04292935e32aa0`) — origin `onto-db.movea2z.com/onto`, user `onto`, `access_client_id` = onto-hyperdrive token, limit 60, caching disabled. Untouched by the tunnel work (additive token+policy).
+- Probe worker `onto-db-probe` (`onto-db-probe.sandeep-goje.workers.dev`): returned `[{"db":"onto","usr":"onto"}]` earlier today; now **404 / error 1042** (= HTTP 404 before Worker invocation, i.e. no deployed Worker at that URL) and absent from the account's script list — deleted by an unknown actor. Not re-deployed. [INFERENCE] Hyperdrive→origin path healthy: config unchanged, origin reachable, token authenticated 07:08:58Z.
+- `semantic_fk` PoolTimeout (pre-existing full-suite failure) root cause: `.env` `CONNECTION_STRINGS` demo DSN `postgresql://user:***@localhost:5432/wideworldimporters` → docker pg17 `FATAL: password authentication failed for user "user"` → 30s pool retry → `PoolTimeout`. Docker pg17 has databases `postgres, auto_ontology, sutomu_staging` only — that connector can never work locally. Environmental, not a code defect.

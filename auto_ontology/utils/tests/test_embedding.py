@@ -103,6 +103,7 @@ def test_the_request_carries_the_nvidia_fields(endpoint, input_type: str) -> Non
         "model": "nvidia/embed",
         "input": ["orders"],
         "encoding_format": "float",
+        "dimensions": embedding._EMBED_DIMENSIONS,
         "input_type": input_type,
         "truncate": "END",
         "modality": "text",

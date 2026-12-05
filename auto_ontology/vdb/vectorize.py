@@ -12,9 +12,10 @@ than a rewrite. Every caller keeps using ``get_data_vdb()`` /
 
 Differences from pgvector that callers must know:
 
-* **No ``halfvec`` / no HNSW to maintain.** Vectorize stores float32 vectors and
-  runs its own indexed search. Precision is *higher* than the pgvector halfvec
-  path, not lower.
+* **No HNSW to maintain.** Vectorize stores float32 vectors and runs its own
+  indexed search. The pgvector path now stores the same float32 vectors at the
+  same 1024 dimensions too (its ``halfvec`` workaround died with the model's
+  2048-dim output), so the difference is operational, not precision.
 * **``score`` is similarity, not distance.** Vectorize returns a similarity
   score (higher = closer) for cosine. We expose ``_distance = 1 - score`` so the
   ``{"text", "metadata", "_distance"}`` shape and "lower is closer" semantics
@@ -71,7 +72,8 @@ class VectorizeVDB(VDBBackend):
             ids = self.delete_by_database(database_name)
             logger.info(
                 "VectorizeVDB.delete_by_database: deleted %d rows for database %s",
-                len(ids), database_name,
+                len(ids),
+                database_name,
             )
 
     # ------------------------------------------------------------------
@@ -105,7 +107,9 @@ class VectorizeVDB(VDBBackend):
         except Exception:
             logger.info(
                 "VectorizeVDB: index %r not found; creating (dim=%d, metric=%s)",
-                name, self.dimension, self.metric,
+                name,
+                self.dimension,
+                self.metric,
             )
             created = cf.vector_indexes.create(
                 {"name": name, "dimension": self.dimension, "metric": self.metric}
@@ -152,7 +156,9 @@ class VectorizeVDB(VDBBackend):
             )
 
         if not vectors:
-            logger.info("VectorizeVDB.write_to_index: no rows to insert (skipped %d)", skipped)
+            logger.info(
+                "VectorizeVDB.write_to_index: no rows to insert (skipped %d)", skipped
+            )
             return 0
 
         index = self._ensure_index()
@@ -163,7 +169,9 @@ class VectorizeVDB(VDBBackend):
 
         logger.info(
             "VectorizeVDB.write_to_index: inserted %d rows into %s (skipped %d)",
-            inserted, self.collection_name, skipped,
+            inserted,
+            self.collection_name,
+            skipped,
         )
         return inserted
 
@@ -171,15 +179,19 @@ class VectorizeVDB(VDBBackend):
         index = self._ensure_index()
         ids = self._query_ids({_DATABASE_METADATA_COLUMN: {"eq": database_name}})
         try:
-            index.delete_by_conditions({_DATABASE_METADATA_COLUMN: {"eq": database_name}})
+            index.delete_by_conditions(
+                {_DATABASE_METADATA_COLUMN: {"eq": database_name}}
+            )
         except Exception:
             logger.warning(
                 "VectorizeVDB.delete_by_database: delete_by_conditions failed for %s",
-                database_name, exc_info=True,
+                database_name,
+                exc_info=True,
             )
         logger.info(
             "VectorizeVDB.delete_by_database: deleted ~%d rows for database %s",
-            len(ids), database_name,
+            len(ids),
+            database_name,
         )
         return ids
 
@@ -192,14 +204,15 @@ class VectorizeVDB(VDBBackend):
             cf.vector_indexes.get(index.index_id or self.index_id).delete()
         except Exception:
             logger.warning(
-                "VectorizeVDB.delete_all: index deletion failed; "
-                "recreating by name", exc_info=True,
+                "VectorizeVDB.delete_all: index deletion failed; recreating by name",
+                exc_info=True,
             )
             self._resolve_or_create(cf)
         self._index = None
         logger.info(
             "VectorizeVDB.delete_all: recreated %s (~%d rows)",
-            self.collection_name, count,
+            self.collection_name,
+            count,
         )
         return count
 
@@ -212,7 +225,9 @@ class VectorizeVDB(VDBBackend):
             status = getattr(e, "status", None)
             if status == 404:
                 return 0
-            logger.warning("VectorizeVDB.delete_by_id: delete %s failed", node_id, exc_info=True)
+            logger.warning(
+                "VectorizeVDB.delete_by_id: delete %s failed", node_id, exc_info=True
+            )
             return 0
 
     def retrieval(
@@ -256,7 +271,9 @@ class VectorizeVDB(VDBBackend):
     # Helpers
     # ------------------------------------------------------------------
 
-    def _query_ids(self, conditions: Optional[dict], top_k: int = _COUNT_CAP) -> list[str]:
+    def _query_ids(
+        self, conditions: Optional[dict], top_k: int = _COUNT_CAP
+    ) -> list[str]:
         """Best-effort id list for a filter (Vectorize has no listing API)."""
         try:
             res = self._index.query(
@@ -267,9 +284,13 @@ class VectorizeVDB(VDBBackend):
                     "filter": conditions,
                 }
             )
-            return [m.get("id") for m in (getattr(res, "matches", []) or []) if m.get("id")]
+            return [
+                m.get("id") for m in (getattr(res, "matches", []) or []) if m.get("id")
+            ]
         except Exception:
-            logger.debug("VectorizeVDB._query_ids: best-effort listing failed", exc_info=True)
+            logger.debug(
+                "VectorizeVDB._query_ids: best-effort listing failed", exc_info=True
+            )
             return []
 
     def close(self) -> None:

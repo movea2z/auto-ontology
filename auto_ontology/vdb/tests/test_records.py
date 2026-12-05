@@ -21,12 +21,12 @@ import psycopg
 import pytest
 
 from auto_ontology.infra.postgres import get_postgres_connection_string
-from auto_ontology.utils.embedding import EmbedParams
+from auto_ontology.utils.embedding import EmbedParams, _EMBED_DIMENSIONS
 from auto_ontology.utils.embedding_rows import build_embed_row
 from auto_ontology.vdb.postgres import PostgresVDB
 from auto_ontology.vdb.records import to_vdb_records, write_embedded_rows
 
-_DIMENSIONS = 2048
+_DIMENSIONS = _EMBED_DIMENSIONS
 
 
 def _row(node_id: str, embedding: Any, text: str = "orders table") -> dict:

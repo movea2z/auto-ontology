@@ -3,13 +3,15 @@
 > Status: **Prototype, not deployed.** Target frontend and gateway on Workers;
 > retain Python Containers where required and minimize external PostgreSQL use.
 
-> **Cutover blocked:** Vectorize currently permits at most 1,536 dimensions per vector,
-> but the configured embeddings have 2,048 dimensions. The Vectorize prototype is not
-> deployable as configured. Keep pgvector until an embedding model or supported
-> dimensionality-reduction strategy is selected, re-embedding is implemented, and recall
-> is measured. See [Vectorize limits](https://developers.cloudflare.com/vectorize/platform/limits/).
-> The prototype also needs live API and deletion validation before it can be treated as a
-> drop-in replacement.
+> **Dimension strategy resolved (2026-12-05):** embeddings are truncated to **1,024
+> dimensions** (Matryoshka; `EmbedParams.dimensions`, `c4d9670c`), which fits both
+> Vectorize's 1,536 cap and pgvector's 2,000-dimension plain-`vector` HNSW cap. The
+> pgvector `halfvec` workaround is removed; both backends store the same float32
+> 1,024-dim vectors. Cutover remains gated on: a live probe of `dimensions=1024`
+> (needs a valid EMBED_API_KEY — a placeholder returns 403), Vectorize provisioning,
+> and recall measurement. The prototype also needs live API and deletion validation
+> before it can be treated as a drop-in replacement. See
+> [Vectorize limits](https://developers.cloudflare.com/vectorize/platform/limits/).
 
 ## 0. Verdict
 
@@ -31,7 +33,7 @@ until the dimension and retrieval-validation blockers above are resolved.
 | Edge API & Auth | Needs global distribution | Workers; Better Auth storage migration remains open |
 | Agent Runtime | Existing subprocess-based Python execution | **Containers (Python)** bound to **Durable Objects** |
 | Catalog Graph | Existing PostgreSQL schema and SQLAlchemy DAL | Managed Postgres while a native migration is unimplemented |
-| Semantic Search | 2,048-dimensional embeddings | pgvector until Vectorize compatibility and recall are validated |
+| Semantic Search | 1,024-dimensional embeddings (Matryoshka truncation of the model's 2,048) | Both backends store identical float32 vectors; Vectorize cutover pending provisioning + recall validation |
 | Ingestion Engine | Native drivers, continuous daemons | **Cron → Queue → Container** (stateless batch pollers) |
 | Unstructured Assets | High egress on external buckets | **R2** |
 | Sessions / caches / rate limits | — | **D1 / KV** |
@@ -66,8 +68,10 @@ Containers can restart, so durable application state must not depend on their me
 3. **Hyperdrive read-after-write staleness**: Hyperdrive does **not** invalidate cached reads on
    writes — a matching `SELECT` can return cached results until `max_age` expires. Writes still go to
    the DB. Disable query caching for frontend authentication and other reads requiring consistency.
-4. **Vectorize has no `halfvec` and limited metrics** (cosine/euclidean). The current store uses
-   **2048-dim** vectors — verify dimension + metric fit before committing.
+4. **Vectorize has no `halfvec` and limited metrics** (cosine/euclidean). The store now
+   emits **1,024-dim** float32 vectors (`EmbedParams.dimensions`), which fits both
+   Vectorize's 1,536 cap and pgvector's 2,000-dim plain-`vector` HNSW cap; the
+   `halfvec` workaround is removed.
 5. **Pure-Workers agent alternative** (Workflows / Agents SDK / `@cloudflare/ai-chat`) is TypeScript —
    choosing it means re-implementing the LangGraph state machine in TS and dropping Python.
    **Container+DO keeps the existing Python agent** and is the lower-effort path.
@@ -105,13 +109,13 @@ Ingestion:
 ---
 
 ## 4. Ordered task list
-## 4a. Phase status (as of 2026-11-24)
+## 4a. Phase status (as of 2026-12-05)
 
 | Phase | Status | Tasks |
 | --- | --- | --- |
-| Phase 0 — Decisions & procurement | **Partial** | 1–3 done; 4 BLOCKED (Vectorize 1,536 max vs 2,048 embed) |
+| Phase 0 — Decisions & procurement | **Partial** | 1–3 done; 4 strategy resolved (1,024-dim truncation); live probe pending a valid EMBED_API_KEY |
 | Phase 1 — Storage layer | **Prototype done** | 6 satisfied by existing schema; provisioning moved to Phase 7 |
-| Phase 2 — Catalog graph migration | **~90% done** | 8 DONE; 9 interface DONE; 11–13 remaining (blocked on task 4) |
+| Phase 2 — Catalog graph migration | **~90% done** | 8 DONE; 9 interface DONE; 11–13 remaining (pending live Vectorize) |
 | Phase 3 — Agent runtime | **Prototype done** | 10–13: gateway prototype committed; deployed validation OPEN |
 | Phase 4 — Frontend (vinext) | **Prototype done** | 14 DONE; 15 restored, deployed verification OPEN; 16 OPEN; 17 prototype |
 | Phase 5 — Ingestion | **Not started** | 16–17 not started |
@@ -125,9 +129,14 @@ Ingestion:
 2. Lock agent-runtime decision: **Container + DO** (keeps Python LangGraph) — recommended.
 3. Decide container lifecycle policy: override `sleepAfter` for HITL; set `max_age` strategy for
    Hyperdrive on write-sensitive catalog reads.
-4. **BLOCKED — Vectorize dimension fit:** Cloudflare's documented maximum is 1,536,
-   below the current 2,048-dimensional embedding. Select and validate a compatible
-   embedding strategy before provisioning or re-embedding. Cosine is supported.
+4. **Vectorize dimension fit — strategy resolved:** Cloudflare's documented maximum is 1,536;
+   the model emits 2,048. Selected strategy: request **1,024 dimensions** from the embedder
+   (`EmbedParams.dimensions`, Matryoshka truncation; `c4d9670c`). The pgvector store is
+   aligned: plain `vector(1024)` + plain HNSW `vector_cosine_ops` (`halfvec` workaround
+   removed), and `vector_size` defaults to the embedder's dimension, pinned by a
+   consistency test. Remaining: a live probe that the endpoint honors `dimensions=1024`
+   (blocked: placeholder EMBED_API_KEY → 403) and recall measurement after re-embedding
+   (Phase 5/6). Cosine is supported.
 
 ### Phase 1 — Storage layer
 Storage wiring is prototype-complete (see §5a): `vdb/base.py`, `vdb/vectorize.py`, `vdb/postgres.py`,
@@ -174,15 +183,17 @@ calls `embedder.vdb.create_index()` (`semantic/pipeline.py:214`); the data layer
 
 > Task 10 (Provision Vectorize) is a deployment action — moved to **Phase 7** (§4 Phase 7).
 
-11. **Blocked on task 4 and provider implementation.** Once a compatible embedding strategy
-    is selected, implement it consistently for indexing and queries, then run
+11. **Pending live Vectorize (Phase 7 provisioning).** The 1,024-dim strategy is selected
+    and implemented consistently for indexing and queries; run
     `compile_semantic_layer` + data-layer ingest. Verify catalog IDs and complete deletion
     against the live Vectorize API; current prototype deletion is not validated.
 12. **Integration-validate the switch.** Run the `Retriever` against Vectorize with a live DB and
     confirm the `metadata_filter_format = "dict"` → Vectorize `where`-filter contract end-to-end
     (beyond the offline unit tests in `vdb/tests/`).
-13. **Recall comparison.** Vectorize float32 retrieval recall vs. the pgvector halfvec baseline
-    (also plan task 19). Regressions here are the gate for cutting over the switch.
+13. **Recall comparison.** Vectorize float32 retrieval recall vs. the pgvector baseline
+    (also plan task 19) — now plain `vector` float32 at the same 1,024 dimensions (the
+    `halfvec` workaround is removed), so the comparison is float32-vs-float32 at identical
+    dims. Regressions here are the gate for cutting over the switch.
 
 ### Phase 3 — Agent runtime (Container + DO)
 10. Package FastAPI + LangGraph into a Docker image (Python + deps).
@@ -263,9 +274,9 @@ scattered across the build phases.
    caching for frontend authentication and other read-after-write operations.
    Supply the Hyperdrive ID through `CLOUDFLARE_HYPERDRIVE_ID` at frontend
    build/deployment; keep origin credentials in Hyperdrive, not the repository.
-2. **Blocked on Phase 0 task 4:** provision two Vectorize indexes only after choosing a
-   compatible embedding strategy (maximum 1,536 dimensions). Match index dimensions and
-   metric to that strategy; re-embed both collections before cutover.
+2. **Unblocked (strategy chosen):** provision two Vectorize indexes at **1,024 dimensions**
+   with cosine metric, matching `EmbedParams.dimensions`; re-embed both collections before
+   cutover.
 3. **Provision R2** (blobs) and **D1/KV** (sessions, rate-limit counters, short-lived caches).
 4. **Inject Cloudflare Secrets** via `wrangler secret put` (agent secret, Aurora/DB keys, LLM/
    prediction keys) and forward them into the Container via `CONTAINER_ENV_SECRETS`; set

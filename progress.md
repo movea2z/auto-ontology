@@ -1,5 +1,33 @@
 # Progress — Cloudflare Rewrite
 
+## 2026-12-05
+
+### Done
+- Phase 0 task 4: **dimension strategy resolved and verified offline** — 1,024-dim Matryoshka truncation (`_EMBED_DIMENSIONS = 1024`, `EmbedParams.dimensions`, Vectorize index default 1024). Live endpoint probe still blocked on a valid `EMBED_API_KEY` (placeholder → HTTP 403); re-embed happens at first ingest (Phase 5).
+- Fixed pgvector consistency bug from `c4d9670c`: `PostgresVDB.vector_size` was hardcoded 2048 → now defaults to `_EMBED_DIMENSIONS` via lazy import (top-level would cycle), plus a new consistency test pinning drift.
+- Dropped the `halfvec` workaround: plain `vector(1024)` + `USING hnsw (embedding vector_cosine_ops)`. halfvec only existed for pgvector's 2,000-dim HNSW cap at 2048 dims; at 1024 it is dead weight and a lossy baseline would let the Vectorize switch pass on baseline degradation. Measured 175ms vs 0.36ms @51,200 rows for the old ALTER path.
+- Test dims tied to production (`_EMBED_DIMENSIONS`) in `test_records.py`, `test_vector_index.py` (rewritten: plain-vector fixture + `enable_seqscan = off` + Index-Scan assertion); `test_embedding.py` body assertion updated.
+- Hermetic fix for `test_connection_string_prefers_aurora` (env install/restore) — adjacent pre-existing bug, same file.
+- Verification: targeted run `auto_ontology/vdb/tests` + embedding tests → **82 passed, 0 skipped** (zero skips = Postgres-backed tests really ran; empirical proof of `vector(1024)` + plain HNSW + Index Scan on local pg17). Full backend gate: 20 failed / 2465 passed / 145 skipped — **all 20 failures pre-existing**, proven by stash-and-rerun on clean HEAD (18× kumo `ModuleNotFoundError: kumo_relational_client`, 1× semantic_fk `PoolTimeout`, 1× licensing SPDX headers on untouched files). Ruff check + format clean on all touched files.
+- Plan docs updated: `CLOUDFLARE-REWRITE-PLAN.md` (phase status, task 4/11–13, Phase 7 provisioning), `task_plan.md`, `findings.md`.
+- New Postgres `onto` provisioned + migrated: PG 18.6 (host-installed; this machine is the tunnel origin), Alembic head `99d4d343dd0b` (7 revisions), 35 tables + 1 view, `pg_trgm`. `.env` `POSTGRES_*` re-pointed to `127.0.0.1:5433/onto` (backup `/tmp/env.bak-*`).
+- **Cloudflare tunnel route verified** (user request): Access service token `onto-local` + `non_identity` policy on the `onto-db` app; `cloudflared access tcp --hostname onto-db.movea2z.com --url 127.0.0.1:15433` (bg service `onto-db-tunnel`; creds via `TUNNEL_SERVICE_TOKEN_*` env vars, staged `/tmp/onto_access.env` mode 600, kept out of `ps`). Verified through the tunnel: psql **and** the app path (SQLAlchemy `get_engine()` → PG 18.6 / `onto` / alembic head). Negative test: no token → `websocket: bad handshake` (Access enforced). `.env` stays on direct `5433` — this box is the origin, and the tunnel listener dies with its bg process.
+- Hyperdrive untouched (additive approach): config `onto` (`b28912b5…`) unmodified; `onto-hyperdrive` token last_seen 07:08:58Z. Probe worker `onto-db-probe` now returns 404 (error 1042) and is absent from the account's script list — it was live earlier today; not re-deployed (no instruction). Hyperdrive→origin path inferred healthy: config unchanged, origin reachable, token authenticated.
+- `semantic_fk` PoolTimeout root-caused (pre-existing, environmental, out of scope): `.env` `CONNECTION_STRINGS` demo DSN → docker pg17 `FATAL: password authentication failed for user "user"` → 30s pool retry → `PoolTimeout`; the `wideworldimporters` DB does not exist in docker pg17.
+- Cleared stale `POSTGRES_*` shell exports (`postgres`/`change-me`) polluting the persistent bash session and test runs.
+
+### Blocked
+- Task 4 live probe: needs a valid `EMBED_API_KEY` (current placeholder → 403).
+- Phase 2 tasks 11–13: pending live Vectorize provisioning (Phase 7) + Cloudflare credentials.
+- Phase 3/4 deployed validation: OPEN.
+- pgvector on `onto`: PG18 has no `vector` extension; `postgresql-18-pgvector` (0.8.1-2) is in apt but needs sudo. User action: `sudo apt install postgresql-18-pgvector` + `CREATE EXTENSION vector`. Until then the vdb path (`init_vectorstore_table`, `test_vector_index.py`) cannot run against `onto`.
+
+### Next steps
+1. User: install pgvector on `onto` (above) → run `test_vector_index.py` against it.
+2. Obtain valid `EMBED_API_KEY` → live-probe `dimensions=1024`, close task 4.
+3. Commit task-4 work (10 uncommitted files on `main` @ `716315e7`; exclude `omp-linux-x64`).
+4. Phase 7: provision Vectorize indexes (1,024-dim, cosine), R2, D1/KV (Hyperdrive `onto` already exists); then Phase 2 tasks 11–13 → Phase 5 → Phase 3/4/6.
+
 ## 2026-11-24
 
 ### Done

@@ -182,7 +182,16 @@ class PostgresVDB(VDBBackend):
 
         self._engine: Optional[PGEngine] = None
         self._store: Optional[PGVectorStore] = None
-        self.vector_size: Optional[int] = kwargs.get("vector_size", 2048)
+        # Lazy: ``auto_ontology.utils.embedding`` imports ``vdb.records`` at
+        # module level and this package's ``__init__`` imports this module, so
+        # a top-level import would cycle.
+        from auto_ontology.utils.embedding import _EMBED_DIMENSIONS
+
+        # The column must match the dimension the embedder emits
+        # (``EmbedParams.dimensions``) or every insert fails. 1024 is shared by
+        # both backends: under Vectorize's 1536-dim cap and pgvector's 2000-dim
+        # HNSW cap for plain ``vector``.
+        self.vector_size: Optional[int] = kwargs.get("vector_size", _EMBED_DIMENSIONS)
         # Resetting the database embeddings prior to ingestion
         # In order to support without recreate:
         # 1. The ingestion should return which tables/columns were added/updated/deleted
@@ -289,28 +298,22 @@ class PostgresVDB(VDBBackend):
         return self._store
 
     def _create_vector_index(self) -> None:
-        """Convert the embedding column to ``halfvec`` and index it with HNSW.
+        """Index the embedding column with HNSW.
 
         Without an index every similarity search is a sequential scan over the
         whole collection -- measured at 175ms against 0.36ms indexed on 51,200
         rows, and it degrades linearly from there.
 
-        **The column has to become ``halfvec`` for the index to be reachable**,
-        which is not obvious and is worth the ALTER. pgvector caps HNSW at 2000
-        dimensions for ``vector`` and the embedding model emits 2048, so the
-        only index that can be built over a ``vector(2048)`` column is one over
-        a cast expression -- and an expression index is matched *syntactically*,
-        so it serves ``embedding::halfvec(2048) <=> $1`` and not the plain
-        ``embedding <=> $1`` that ``PGVectorStore`` generates. Postgres then
-        silently plans a sequential scan and nothing reports it. Typing the
-        column ``halfvec`` instead lets a plain index serve the query the store
-        actually writes: the *parameter* is cast (``embedding <=> ($1)::halfvec``),
-        which costs nothing, rather than the indexed column.
-
-        The tradeoff is that stored vectors are float16 rather than float32.
-        Cosine ranking over 2048 dimensions tolerates that -- it is the same
-        approximation the index itself would apply -- but it is a real precision
-        change, not just an index.
+        The index used to require converting the column to ``halfvec``:
+        pgvector caps HNSW at 2000 dimensions for ``vector``, the model emitted
+        2048, and an expression index over ``embedding::halfvec(2048)`` is
+        matched syntactically, so it never served the plain
+        ``embedding <=> $1`` that ``PGVectorStore`` writes -- Postgres then
+        silently planned a sequential scan. Embeddings are now 1024-dimensional
+        (``EmbedParams.dimensions``, set by Vectorize's 1536-dim cap), which
+        fits under pgvector's 2000-dimension cap, so the column stays plain
+        ``vector`` and a plain HNSW index serves the store's query directly --
+        at full float32 precision, no ALTER, no cast subtleties.
 
         Best-effort: a failure here costs latency, not correctness, so it is
         logged and the store still works.
@@ -322,17 +325,8 @@ class PostgresVDB(VDBBackend):
                 with conn.cursor() as cur:
                     cur.execute(
                         sql.SQL(
-                            "ALTER TABLE {table} "
-                            "ALTER COLUMN embedding TYPE halfvec({dim})"
-                        ).format(
-                            table=qualified,
-                            dim=sql.Literal(self.vector_size),
-                        )
-                    )
-                    cur.execute(
-                        sql.SQL(
                             "CREATE INDEX IF NOT EXISTS {name} ON {table} "
-                            "USING hnsw (embedding halfvec_cosine_ops)"
+                            "USING hnsw (embedding vector_cosine_ops)"
                         ).format(name=index_name, table=qualified)
                     )
                 conn.commit()

@@ -67,7 +67,9 @@ def test_extract_shape_matches_postgres_path():
 
 def test_extract_text_falls_back_in_order():
     # No top-level text/content; only metadata.content.
-    rec = _record(text=None, content=None, metadata={"embedding": [1.0], "content": "only meta"})
+    rec = _record(
+        text=None, content=None, metadata={"embedding": [1.0], "content": "only meta"}
+    )
     text, _, _ = _extract(rec)
     assert text == "only meta"
 
@@ -101,28 +103,58 @@ def test_async_url_ssl_translation():
     assert "sslrootcert=/cert.pem" in out
     assert "sslmode" not in out
     # A non-asyncpg URL without ssl passes through cleanly.
-    assert _to_async_url("postgresql://u:p@host:5432/db") == "postgresql+asyncpg://u:p@host:5432/db"
+    assert (
+        _to_async_url("postgresql://u:p@host:5432/db")
+        == "postgresql+asyncpg://u:p@host:5432/db"
+    )
 
 
 def test_connection_string_prefers_aurora():
-    # Local path unchanged when AURORA_HOST is unset.
-    os.environ.pop("AURORA_HOST", None)
-    local = get_postgres_connection_string()
-    assert local == "postgresql://u:p@localhost:5432/auto_ontology"
-    assert "sslmode" not in local
+    # Hermetic: the assertions name the credentials _install_env sets, so the
+    # test must not depend on whatever POSTGRES_* the ambient shell happens to
+    # have (CI sets its own service credentials; a developer's .env differs).
+    saved = _install_env()
+    try:
+        # Local path unchanged when AURORA_HOST is unset.
+        os.environ.pop("AURORA_HOST", None)
+        local = get_postgres_connection_string()
+        assert local == "postgresql://u:p@localhost:5432/auto_ontology"
+        assert "sslmode" not in local
 
-    # Aurora path rolls in TLS and the Aurora host.
-    os.environ["AURORA_HOST"] = "cluster-abc.us-east-1.rds.amazonaws.com"
-    aurora = get_postgres_connection_string()
-    assert aurora.startswith("postgresql://u:p@cluster-abc.us-east-1.rds.amazonaws.com:5432/auto_ontology?")
-    assert "sslmode=require" in aurora
+        # Aurora path rolls in TLS and the Aurora host.
+        os.environ["AURORA_HOST"] = "cluster-abc.us-east-1.rds.amazonaws.com"
+        aurora = get_postgres_connection_string()
+        assert aurora.startswith(
+            "postgresql://u:p@cluster-abc.us-east-1.rds.amazonaws.com:5432/auto_ontology?"
+        )
+        assert "sslmode=require" in aurora
+    finally:
+        _restore_env(saved)
+
+
+def test_pgvector_default_vector_size_matches_the_embedder():
+    """The store's column and the embedder's vectors must agree on dimensions.
+
+    ``PostgresVDB`` defaults ``vector_size`` to the embedder's dimension, so a
+    fresh collection is created at the dimension the embedder emits; drift
+    between the two would make every insert fail with a dimension mismatch.
+    """
+    from auto_ontology.utils.embedding import _EMBED_DIMENSIONS
+    from auto_ontology.vdb.postgres import PostgresVDB
+
+    store = PostgresVDB(connection_string="postgresql://unused/unused")
+    assert store.vector_size == _EMBED_DIMENSIONS
 
 
 def _install_env():
     saved = {}
     for k in (
-        "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER",
-        "POSTGRES_PASSWORD", "POSTGRES_DATABASE", "AURORA_HOST",
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_DATABASE",
+        "AURORA_HOST",
     ):
         saved[k] = os.environ.get(k)
     os.environ["POSTGRES_HOST"] = "localhost"
@@ -153,6 +185,7 @@ def _run():
             test_id_is_deterministic_and_stable,
             test_async_url_ssl_translation,
             test_connection_string_prefers_aurora,
+            test_pgvector_default_vector_size_matches_the_embedder,
         ]
         for t in tests:
             t()

@@ -1,12 +1,12 @@
 # Task Plan — Cloudflare Rewrite
 
-Source: `CLOUDFLARE-REWRITE-PLAN.md`. Status as of 2026-11-24.
+Status as of 2026-12-05.
 
 ## Phase 0 — Decisions & procurement
-- [ ] 1. Procure managed PostgreSQL (Aurora) — done (available)
+- [ ] 1. Procure managed PostgreSQL (Aurora) — done (available); **superseded 2026-12-05**: self-hosted PG 18.6 `onto` behind Cloudflare Access tunnel + Hyperdrive config `onto`
 - [ ] 2. Lock agent-runtime decision: Container + DO — done (recommended)
 - [ ] 3. Container lifecycle policy: override `sleepAfter` for HITL; Hyperdrive `max_age` strategy — done (prototype)
-- [ ] 4. **BLOCKED** — Vectorize dimension fit: 1,536 max vs 2,048 embed. Select compatible embedding strategy; validate; re-embed.
+- [ ] 4. Vectorize dimension fit — **strategy DONE**: 1,024-dim Matryoshka truncation (`EmbedParams.dimensions`, `c4d9670c`); pgvector store aligned (plain `vector(1024)` + HNSW `vector_cosine_ops`, `halfvec` workaround removed, consistency test added). Live endpoint probe of `dimensions=1024` BLOCKED on a valid `EMBED_API_KEY` (placeholder → HTTP 403); re-embed happens at first ingest (Phase 5).
 
 ## Phase 1 — Storage layer
 - [ ] 6. Model containment natively (ltree / WITH RECURSIVE) — satisfied by existing parent-FK + ON DELETE CASCADE schema; no porting needed
@@ -15,9 +15,9 @@ Source: `CLOUDFLARE-REWRITE-PLAN.md`. Status as of 2026-11-24.
 ## Phase 2 — Catalog graph migration
 - [ ] 8. SQLAlchemy Core schema + Alembic on Postgres — DONE
 - [ ] 9. vdb provider interface + re-embed — interface DONE; re-embed wired (not new job)
-- [ ] 11. Implement compatible embedding strategy; run `compile_semantic_layer` + data-layer ingest; verify catalog IDs and deletion against live Vectorize API — BLOCKED on task 4
-- [ ] 12. Integration-validate switch: Retriever against Vectorize with live DB; confirm `metadata_filter_format = "dict"` → Vectorize `where`-filter contract — BLOCKED on task 4
-- [ ] 13. Recall comparison: Vectorize float32 vs pgvector halfvec baseline — BLOCKED on task 4
+- [ ] 11. Implement compatible embedding strategy; run `compile_semantic_layer` + data-layer ingest; verify catalog IDs and deletion against live Vectorize API — strategy resolved (1,024-dim); pending live Vectorize (Phase 7 provisioning)
+- [ ] 12. Integration-validate switch: Retriever against Vectorize with live DB; confirm `metadata_filter_format = "dict"` → Vectorize `where`-filter contract — strategy resolved; pending live Vectorize
+- [ ] 13. Recall comparison: Vectorize float32 vs pgvector baseline (now plain `vector` float32 @1,024 — `halfvec` workaround removed; float32-vs-float32 at identical dims is the cleanest gate) — pending live Vectorize
 
 ## Phase 3 — Agent runtime (Container + DO)
 - [ ] 10. Package FastAPI + LangGraph into Docker image — prototype done
@@ -37,11 +37,11 @@ Source: `CLOUDFLARE-REWRITE-PLAN.md`. Status as of 2026-11-24.
 
 ## Phase 6 — Verify & cut over
 - [ ] 18. Test agent streaming + HITL across 10-min inactivity boundary; confirm state survives container restart — not started
-- [ ] 19. Catalog read-after-write freshness tests under Hyperdrive TTLs; retrieval-recall vs old pgvector baseline — not started
+- [ ] 19. Catalog read-after-write freshness tests under Hyperdrive TTLs; retrieval-recall vs pgvector baseline (1,024-dim float32 on both sides) — not started
 
 ## Phase 7 — Deployment (go-live)
-- [ ] 1. Provision Hyperdrive (task 5) — not started
-- [ ] 2. Provision two Vectorize indexes — BLOCKED on Phase 0 task 4
+- [ ] 1. Provision Hyperdrive (task 5) — config `onto` exists (`b28912b5…`, origin `onto-db.movea2z.com` via Access tunnel, caching disabled, limit 60); Worker bindings + secrets not started
+- [ ] 2. Provision two Vectorize indexes (1,024-dim, cosine) — unblocked (strategy chosen); pending Cloudflare credentials
 - [ ] 3. Provision R2 + D1/KV — not started
 - [ ] 4. Inject Cloudflare Secrets via `wrangler secret put`; forward into Container via `CONTAINER_ENV_SECRETS`; set `CONTAINER_ENABLE_INTERNET` — not started
 - [ ] 5. Deploy Worker gateway (`wrangler deploy`); run `workers/smoke-test.sh` + `workers/provision-vectorize.sh` — not started
