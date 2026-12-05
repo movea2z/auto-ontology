@@ -10,8 +10,12 @@
 > pgvector `halfvec` workaround is removed; both backends store the same float32
 > 1,024-dim vectors. Live probe, Vectorize provisioning, recall measurement, and the live
 > deletion round-trip (Phase 2 task 11) are all DONE (2026-12-05); two Vectorize API limits
-> were found and fixed en route (query `top_k` max 100, `delete_by_ids` max 100 ids). Only
-> semantic compile (LLM-blocked) remains before treating this as a drop-in replacement. See
+> were found and fixed en route (query `top_k` max 100, `delete_by_ids` max 100 ids).
+> Embeddings switched 2026-12-05 to `nvidia/nemotron-3.5-embed-8b` (1,024-dim): both backends
+> re-ingested and the recall gate re-passed at 1.0000 on both (Phase 2 task 13). The
+> semantic-compile LLM blocker is RESOLVED (new NVIDIA integrate key) and the semantic compile
+> is DONE: `run_semantic_compilation("pagila")` finished 26/26 tables in 832s (26 terms, 121
+> column attributes, 17 semantic FK edges; 147/147 vectors verified in Vectorize). See
 > [Vectorize limits](https://developers.cloudflare.com/vectorize/platform/limits/).
 
 ## 0. Verdict
@@ -22,9 +26,10 @@ native-driver dependencies are migrated. The catalog currently needs PostgreSQL
 and pgvector; use Cloudflare-native storage for frontend state where practical
 only after removing the Python backend's direct dependencies on that state.
 
-Vectorize retrieval is validated at 1,024 dims (recall gate passed, Phase 2 task 13) and
-deletion round-trip is proven live (Phase 2 task 11), but the default backend stays `postgres`
-until semantic compile lands.
+Vectorize retrieval is validated at 1,024 dims (recall gate passed, Phase 2 task 13), the
+deletion round-trip is proven live, and the semantic compile has run end-to-end against
+Vectorize (Phase 2 task 11) — the default-backend switch itself remains a Phase 6 cutover
+decision.
 
 ---
 
@@ -115,9 +120,9 @@ Ingestion:
 
 | Phase | Status | Tasks |
 | --- | --- | --- |
-| Phase 0 — Decisions & procurement | **Done** | 1–3 done; 4 DONE (1,024-dim truncation; live probe verified with opencode Go embeddings) |
+| Phase 0 — Decisions & procurement | **Done** | 1–3 done; 4 DONE (1,024-dim truncation; live probe verified with opencode Go embeddings, then re-verified with `nvidia/nemotron-3.5-embed-8b`) |
 | Phase 1 — Storage layer | **Prototype done** | 6 satisfied by existing schema; provisioning moved to Phase 7 |
-| Phase 2 — Catalog graph migration | **~95% done** | 8–9, 12–13 DONE (live ingest, Retriever contract, recall gate); 11 data ingest + deletion round-trip DONE (two Vectorize API limits fixed: top_k≤100, delete batch≤100); semantic compile blocked on LLM |
+| Phase 2 — Catalog graph migration | **Done** | 8–9, 12–13 DONE (live ingest, Retriever contract, recall gate); 11 DONE incl. semantic compile (data ingest + deletion round-trip + `run_semantic_compilation("pagila")` 26/26 tables, 17 FK edges; two Vectorize API limits fixed: top_k≤100, delete batch≤100) |
 | Phase 3 — Agent runtime | **Prototype done** | 10–13: gateway prototype committed; deployed validation OPEN |
 | Phase 4 — Frontend (vinext) | **Prototype done** | 14 DONE; 15 DONE (deployed auth sweep: unauth 307/401, auth 200×5); 16 deployed connectivity VERIFIED; 17 prototype |
 | Phase 5 — Ingestion | **Not started** | 16–17 not started |
@@ -137,8 +142,10 @@ Ingestion:
    aligned: plain `vector(1024)` + plain HNSW `vector_cosine_ops` (`halfvec` workaround
    removed), and `vector_size` defaults to the embedder's dimension, pinned by a
    consistency test. Live probe **done**: opencode Go embeddings (`qwen3-embedding-8b`)
-   honor `dimensions=1024` (unit-norm verified); 171 pagila rows embedded + ingested into
-   live Vectorize `data_objects_layer`. Remaining: recall measurement (Phase 2 task 13).
+   honored `dimensions=1024` (unit-norm verified); 171 pagila rows embedded + ingested into
+   live Vectorize `data_objects_layer`. **Model switched 2026-12-05** to
+   `nvidia/nemotron-3.5-embed-8b` (same 1,024-dim strategy; both backends re-ingested 171/171).
+   Recall measurement DONE (Phase 2 task 13).
    Cosine is supported.
 
 ### Phase 1 — Storage layer
@@ -186,20 +193,28 @@ calls `embedder.vdb.create_index()` (`semantic/pipeline.py:214`); the data layer
 
 > Task 10 (Provision Vectorize) is a deployment action — moved to **Phase 7** (§4 Phase 7).
 
-11. **Live Vectorize — data ingest + deletion DONE (2026-12-05).** 171/171 pagila rows ingested
+11. **Live Vectorize — data ingest + deletion + semantic compile DONE (2026-12-05).** 171/171 pagila rows ingested
     into `data_objects_layer`; catalog IDs, metadata indexes, and `$eq`/`$in` filters verified
     live. `delete_by_database` round-trip proven: two API limits fixed (query `top_k` max 100 —
     error 40011, was silently swallowing every listing query; `delete_by_ids` max 100 ids —
     error 40007), multi-round delete loop added; live proof: probe rows written → deleted →
-    `total_count` 173→171. `compile_semantic_layer` remains BLOCKED on the LLM chat path
-    (NVIDIA endpoint 403; Go chat needs a session header).
+    `total_count` 173→171. `compile_semantic_layer` was BLOCKED on the LLM chat path
+    (NVIDIA 403) — **RESOLVED 2026-12-05**: the new integrate-API key passes chat smoke
+    (`safe_invoke_text_nr` → `'PONG'`). **Semantic compile DONE 2026-12-05:**
+    `run_semantic_compilation("pagila")` finished EXIT=0 in 832s — 26/26 tables, 26 terms +
+    121 column attributes, 17 semantic FK edges, 0 SqlAttributes, 0 bridge tables; Vectorize
+    `semantic_layer` verified at 147/147 pagila vectors by full `get_by_ids` scan. Known wart:
+    the integrate backend pool intermittently rejects structured output with 400 `unknown field
+    guided_json` (2 of 26 FK-suggest calls: `category_rollup`, `nicer_but_slower_film_list`, both
+    views); affected calls degrade gracefully to empty suggestions — accepted.
 12. **Integration-validate the switch — DONE (2026-12-05).** Live `Retriever` against Vectorize
     with the live pagila corpus: backend `VectorizeVDB`, `metadata_filter_format = "dict"` →
     `where`-filter contract confirmed for scalar (`$eq`), list (`$in`), and negative filters.
-13. **Recall comparison — DONE (2026-12-05).** Identical stored 1,024-dim float32 corpus
-    (read back from Vectorize via `get_by_ids`) vs pgvector HNSW baseline + NumPy oracle:
-    recall@1/@5/@10 = 1.0000 both backends, @3 = 0.9855 vs 1.0000 (one rank-3↔4 swap),
-    top-1 agreement 23/23. No regression — the cutover gate passes.
+13. **Recall comparison — DONE (2026-12-05, re-run after the nemotron switch).** Identical
+    stored 1,024-dim float32 corpus (read back from Vectorize via `get_by_ids`) vs pgvector
+    baseline + NumPy oracle: **recall@1/@3/@5/@10 = 1.0000 on BOTH backends, top-1 agreement
+    23/23** (old qwen3 run: vz @3 = 0.9855, one rank swap — nemotron strictly better).
+    Cutover gate passes.
 
 ### Phase 3 — Agent runtime (Container + DO)
 10. Package FastAPI + LangGraph into a Docker image (Python + deps).
