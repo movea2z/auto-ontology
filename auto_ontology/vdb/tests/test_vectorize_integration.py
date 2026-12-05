@@ -9,6 +9,13 @@ lifecycle (write -> retrieval -> delete) against an in-memory fake Cloudflare
 client with brute-force cosine k-NN, so the pgvector -> Vectorize migration is
 validated without a live index, a live database, or the Cloudflare SDK.
 
+The fake mirrors the cloudflare SDK 5.x surface VectorizeVDB uses:
+``cf.vectorize.indexes`` (get / create / query / upsert / delete /
+delete_by_ids / list_vectors / metadata_index.create, every method taking
+``account_id``) and
+``cf.accounts.list``. The upsert body is ndjson with the embedding under
+``values``, matching the real REST endpoint.
+
 Coverage maps to the Phase 2 tasks that were blocked on Phase 0 task 4:
 
 * Task 11 -- write/retrieval round-trip, stable catalog ids, delete-by-database.
@@ -24,6 +31,7 @@ or under pytest.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import random
@@ -42,7 +50,7 @@ from auto_ontology.vdb.vectorize import VectorizeVDB  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# Fake Cloudflare client: in-memory VectorIndex with brute-force cosine k-NN.
+# Fake Cloudflare client: in-memory Vectorize index with brute-force cosine k-NN.
 # ---------------------------------------------------------------------------
 
 
@@ -61,41 +69,46 @@ def _matches(metadata: dict, filt: dict | None) -> bool:
         return True
     for col, cond in filt.items():
         val = metadata.get(col)
-        if "eq" in cond and val != cond["eq"]:
+        if "$eq" in cond and val != cond["$eq"]:
             return False
-        if "in" in cond and val not in cond["in"]:
+        if "$in" in cond and val not in cond["$in"]:
             return False
     return True
 
 
 class _FakeIndex:
-    """In-memory Cloudflare VectorIndex."""
+    """In-memory Cloudflare Vectorize index."""
 
-    def __init__(self, index_id: str, name: str) -> None:
-        self.index_id = index_id
+    def __init__(self, name: str) -> None:
         self.name = name
         self.rows: dict[str, dict] = {}  # id -> {"vector", "metadata"}
-        self.queries: list[dict] = []  # query dicts, for assertions
+        self.queries: list[dict] = []  # query kwargs, for assertions
+        self.delete_batches: list[int] = []  # delete_by_ids payload sizes
 
-    def upsert(self, vectors: list[dict]) -> None:
-        for v in vectors:
+    def upsert(self, body) -> None:
+        # The real endpoint takes ndjson (bytes via the SDK's raw content
+        # path): one JSON vector object per line, embedding under "values".
+        if isinstance(body, bytes):
+            body = body.decode("utf-8")
+        for line in body.splitlines():
+            if not line.strip():
+                continue
+            v = json.loads(line)
             self.rows[v["id"]] = {
-                "vector": [float(x) for x in v["vector"]],
+                "vector": [float(x) for x in v["values"]],
                 "metadata": dict(v.get("metadata") or {}),
             }
 
-    def query(self, request_body):
-        q = [float(x) for x in request_body["vector"]]
-        topK = request_body.get("topK", 10)
-        filter = request_body.get("filter")
-        self.queries.append({"vector": q, "topK": topK, "filter": filter})
+    def query(self, *, vector, top_k: int = 10, filter=None):
+        q = [float(x) for x in vector]
+        self.queries.append({"vector": q, "top_k": top_k, "filter": filter})
         q_norm = math.sqrt(sum(x * x for x in q))
         scored = []
         for rid, row in self.rows.items():
             if not _matches(row["metadata"], filter):
                 continue
-            # A zero-norm query (the _query_ids listing probe) has no cosine
-            # direction; rank all filtered rows equally rather than skipping them.
+            # A zero-norm query has no cosine direction; rank all filtered
+            # rows equally rather than skipping them.
             if q_norm == 0:
                 score = 0.0
             else:
@@ -106,52 +119,97 @@ class _FakeIndex:
             scored.append((score, rid, row))
         scored.sort(key=lambda t: t[0], reverse=True)
         matches = [
-            {"id": rid, "score": score, "metadata": row["metadata"]}
-            for score, rid, row in scored[:topK]
+            types.SimpleNamespace(id=rid, score=score, metadata=row["metadata"])
+            for score, rid, row in scored[:top_k]
         ]
-        return types.SimpleNamespace(matches=matches)
+        return types.SimpleNamespace(count=len(matches), matches=matches)
 
-    def delete(self, node_id=None) -> None:
-        if node_id is None:
-            self.rows.clear()
-        else:
-            self.rows.pop(node_id, None)
+    def delete(self) -> None:
+        self.rows.clear()
 
-    def delete_by_conditions(self, filter) -> None:
-        # CF Vectorize deletes rows matching the filter (keeps the rest).
-        self.rows = {
-            rid: r for rid, r in self.rows.items() if not _matches(r["metadata"], filter)
-        }
+    def delete_by_ids(self, ids) -> None:
+        self.delete_batches.append(len(ids))
+        for rid in ids:
+            self.rows.pop(rid, None)
+
+    def list_vectors(self):
+        return types.SimpleNamespace(
+            count=len(self.rows),
+            is_truncated=False,
+            total_count=len(self.rows),
+            vectors=[types.SimpleNamespace(id=rid) for rid in self.rows],
+            next_cursor=None,
+        )
 
 
-class _FakeVectorIndexes:
+class _FakeMetadataIndexes:
+    """``cf.vectorize.indexes.metadata_index`` (SDK 5.x)."""
+
     def __init__(self) -> None:
-        self._by_id: dict[str, _FakeIndex] = {}
-        self._by_name: dict[str, _FakeIndex] = {}
         self.created: list[dict] = []
 
-    def get(self, index_id) -> _FakeIndex:
-        return self._by_id[index_id]
+    def create(self, index_name, *, account_id, index_type, property_name, **_kw):
+        self.created.append(
+            {
+                "index_name": index_name,
+                "index_type": index_type,
+                "property_name": property_name,
+            }
+        )
+        return types.SimpleNamespace()
 
-    def get_by_name(self, name) -> _FakeIndex:
-        if name in self._by_name:
-            return self._by_name[name]
-        raise KeyError(f"index {name} not found")
 
-    def create(self, body: dict) -> _FakeIndex:
-        idx = _FakeIndex(index_id=f"id-{body['name']}", name=body["name"])
-        self._by_id[idx.index_id] = idx
-        self._by_name[body["name"]] = idx
-        self.created.append(body)
-        return idx
+class _FakeIndexes:
+    """``cf.vectorize.indexes`` — every method takes ``account_id`` (SDK 5.x)."""
+
+    def __init__(self) -> None:
+        self._by_name: dict[str, _FakeIndex] = {}
+        self.created: list[dict] = []
+        self.metadata_index = _FakeMetadataIndexes()
+
+    def get(self, index_name, *, account_id):
+        if index_name not in self._by_name:
+            raise KeyError(f"index {index_name} not found")  # SDK raises on 404
+        return types.SimpleNamespace(name=index_name)
+
+    def create(self, *, account_id, name, config):
+        self._by_name[name] = _FakeIndex(name)
+        self.created.append({"name": name, "config": config})
+        return types.SimpleNamespace(name=name)
+
+    def query(self, index_name, *, account_id, vector, top_k=10, filter=None, **_kw):
+        return self._by_name[index_name].query(
+            vector=vector, top_k=top_k, filter=filter
+        )
+
+    def upsert(self, index_name, *, account_id, body, **_kw):
+        self._by_name[index_name].upsert(body)
+        return types.SimpleNamespace(mutation_id="fake")
+
+    def delete(self, index_name, *, account_id, **_kw):
+        self._by_name.pop(index_name, None)
+        return types.SimpleNamespace(mutation_id="fake")
+
+    def delete_by_ids(self, index_name, *, account_id, ids, **_kw):
+        self._by_name[index_name].delete_by_ids(ids)
+        return types.SimpleNamespace(mutation_id="fake")
+
+    def list_vectors(self, index_name, *, account_id, **_kw):
+        return self._by_name[index_name].list_vectors()
+
+
+class _FakeAccounts:
+    def list(self):
+        return [types.SimpleNamespace(id="acct-test")]
 
 
 class _FakeCloudflare:
     def __init__(self) -> None:
-        self.vector_indexes = _FakeVectorIndexes()
+        self.vectorize = types.SimpleNamespace(indexes=_FakeIndexes())
+        self.accounts = _FakeAccounts()
 
 
-def _vdb(client: _FakeCloudflare, **kwargs) -> VectorizeVDB:
+def _vdb(client: _FakeCloudflare | None = None, **kwargs) -> VectorizeVDB:
     return VectorizeVDB(
         reset=False,
         collection_name="semantic_layer",
@@ -194,10 +252,22 @@ def test_write_retrieval_roundtrip():
         vdb.create_index()
         written = vdb.write_to_index(
             [
-                _record(1024, database_name="prod", document_type="Term",
-                        content="revenue by region", label="Term", seed=1),
-                _record(1024, database_name="prod", document_type="Term",
-                        content="weather forecast", label="Term", seed=2),
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                ),
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="weather forecast",
+                    label="Term",
+                    seed=2,
+                ),
             ]
         )
         assert written == 2
@@ -215,17 +285,33 @@ def test_catalog_id_is_stable_across_reembeds():
         vdb = _vdb(cf)
         vdb.create_index()
         vdb.write_to_index(
-            [_record(1024, database_name="prod", document_type="Term",
-                     content="revenue by region", label="Term", seed=1)]
+            [
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                )
+            ]
         )
         # Re-embed the same catalog entry with a fresh embedding vector: the id
         # derives from stable metadata (database_name/document_type/content),
         # not the embedding, so it must overwrite, not duplicate.
         vdb.write_to_index(
-            [_record(1024, database_name="prod", document_type="Term",
-                     content="revenue by region", label="Term", seed=99)]
+            [
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=99,
+                )
+            ]
         )
-        idx = cf.vector_indexes._by_name["semantic_layer"]
+        idx = cf.vectorize.indexes._by_name["semantic_layer"]
         assert len(idx.rows) == 1
 
 
@@ -236,19 +322,107 @@ def test_delete_by_database_removes_only_that_database():
         vdb.create_index()
         vdb.write_to_index(
             [
-                _record(1024, database_name="prod", document_type="Term",
-                        content="revenue by region", label="Term", seed=1),
-                _record(1024, database_name="dev", document_type="Term",
-                        content="weather forecast", label="Term", seed=2),
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                ),
+                _record(
+                    1024,
+                    database_name="dev",
+                    document_type="Term",
+                    content="weather forecast",
+                    label="Term",
+                    seed=2,
+                ),
             ]
         )
         deleted = vdb.delete_by_database("prod")
         assert len(deleted) == 1
-        idx = cf.vector_indexes._by_name["semantic_layer"]
+        idx = cf.vectorize.indexes._by_name["semantic_layer"]
         assert len(idx.rows) == 1  # dev remains
 
         hits = vdb.retrieval([_embedding(1024, 2)], top_k=5)[0]
         assert all(h["metadata"]["database_name"] == "dev" for h in hits)
+
+
+def test_delete_by_database_multi_round_over_top_k_cap():
+    # Vectorize rejects top_k > 100 (API error 40011), so enumeration is
+    # capped at _COUNT_CAP per round; a match set larger than the cap must
+    # be deleted across multiple rounds.
+    from auto_ontology.vdb import vectorize as vdb_module
+
+    orig_sleep = vdb_module._DELETE_PROPAGATION_SLEEP
+    vdb_module._DELETE_PROPAGATION_SLEEP = 0.0
+    try:
+        cf = _FakeCloudflare()
+        with _patch_client(cf):
+            vdb = _vdb(cf)
+            vdb.create_index()
+            n = vdb_module._COUNT_CAP + 50
+            vdb.write_to_index(
+                [
+                    _record(
+                        1024,
+                        database_name="big",
+                        document_type="Term",
+                        content=f"row {i}",
+                        label="Term",
+                        seed=i,
+                    )
+                    for i in range(n)
+                ]
+            )
+            idx = cf.vectorize.indexes._by_name["semantic_layer"]
+            assert len(idx.rows) == n
+            deleted = vdb.delete_by_database("big")
+            assert len(deleted) == n
+            assert idx.rows == {}
+            # Round 1 hits the cap exactly; round 2 covers the remainder.
+            assert [q["top_k"] for q in idx.queries] == [
+                vdb_module._COUNT_CAP,
+                vdb_module._COUNT_CAP,
+            ]
+    finally:
+        vdb_module._DELETE_PROPAGATION_SLEEP = orig_sleep
+
+
+def test_delete_by_database_surfaces_query_failure():
+    # A filtered enumeration failure must surface; a silent [] once masked
+    # a real API error (top_k above the 100 cap) as "nothing to delete".
+    cf = _FakeCloudflare()
+    with _patch_client(cf):
+        vdb = _vdb(cf)
+        vdb.create_index()
+        idx = cf.vectorize.indexes._by_name["semantic_layer"]
+
+        def boom(**_kwargs):
+            raise RuntimeError("40011: max top K is 100")
+
+        idx.query = boom
+        try:
+            vdb.delete_by_database("prod")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("query failure was silently swallowed")
+
+
+def test_delete_ids_batches_at_api_limit():
+    # Vectorize rejects delete payloads above 100 ids (API error 40007),
+    # so _delete_ids must split larger id lists into capped batches.
+    cf = _FakeCloudflare()
+    with _patch_client(cf):
+        vdb = _vdb(cf)
+        vdb.create_index()
+        idx = cf.vectorize.indexes._by_name["semantic_layer"]
+        ids = [f"vz-{i:032x}" for i in range(250)]
+        ok = vdb._delete_ids(ids, "batched")
+        assert ok == ids
+        assert idx.delete_batches == [100, 100, 50]
 
 
 # ---------------------------------------------------------------------------
@@ -270,15 +444,41 @@ def test_where_is_forwarded_as_vectorize_filter():
         vdb.create_index()
         vdb.write_to_index(
             [
-                _record(1024, database_name="prod", document_type="Term",
-                        content="revenue by region", label="Term", seed=1),
-                _record(1024, database_name="dev", document_type="Term",
-                        content="weather forecast", label="Term", seed=2),
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                ),
+                _record(
+                    1024,
+                    database_name="dev",
+                    document_type="Term",
+                    content="weather forecast",
+                    label="Term",
+                    seed=2,
+                ),
             ]
         )
         vdb.retrieval([_embedding(1024, 1)], top_k=5, where={"database_name": "prod"})
-        sent = cf.vector_indexes._by_name["semantic_layer"].queries[-1]["filter"]
-        assert sent == {"database_name": {"eq": "prod"}}
+        sent = cf.vectorize.indexes._by_name["semantic_layer"].queries[-1]["filter"]
+        assert sent == {"database_name": {"$eq": "prod"}}
+
+
+def test_metadata_index_created_for_filterable_property():
+    # Vectorize only filters on properties that have a metadata index; the
+    # backend must create one for database_name before any write.
+    cf = _FakeCloudflare()
+    with _patch_client(cf):
+        vdb = _vdb(cf)
+        vdb.create_index()
+        assert {
+            "index_name": "semantic_layer",
+            "index_type": "string",
+            "property_name": "database_name",
+        } in cf.vectorize.indexes.metadata_index.created
 
 
 def test_list_where_becomes_vectorize_in():
@@ -287,12 +487,22 @@ def test_list_where_becomes_vectorize_in():
         vdb = _vdb(cf)
         vdb.create_index()
         vdb.write_to_index(
-            [_record(1024, database_name="prod", document_type="Term",
-                     content="revenue by region", label="Term", seed=1)]
+            [
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                )
+            ]
         )
-        vdb.retrieval([_embedding(1024, 1)], top_k=5, where={"label": ["Term", "Column"]})
-        sent = cf.vector_indexes._by_name["semantic_layer"].queries[-1]["filter"]
-        assert sent == {"label": {"in": ["Term", "Column"]}}
+        vdb.retrieval(
+            [_embedding(1024, 1)], top_k=5, where={"label": ["Term", "Column"]}
+        )
+        sent = cf.vectorize.indexes._by_name["semantic_layer"].queries[-1]["filter"]
+        assert sent == {"label": {"$in": ["Term", "Column"]}}
 
 
 def test_hit_shape_matches_pgvector_contract():
@@ -301,8 +511,16 @@ def test_hit_shape_matches_pgvector_contract():
         vdb = _vdb(cf)
         vdb.create_index()
         vdb.write_to_index(
-            [_record(1024, database_name="prod", document_type="Term",
-                     content="revenue by region", label="Term", seed=1)]
+            [
+                _record(
+                    1024,
+                    database_name="prod",
+                    document_type="Term",
+                    content="revenue by region",
+                    label="Term",
+                    seed=1,
+                )
+            ]
         )
         hits = vdb.retrieval([_embedding(1024, 1)], top_k=1)[0]
         assert len(hits) == 1
@@ -325,20 +543,30 @@ def test_retriever_forwards_where_to_vectorize():
             vdb = _vdb(cf)
             vdb.create_index()
             vdb.write_to_index(
-                [_record(1024, database_name="prod", document_type="Term",
-                         content="revenue by region", label="Term", seed=1)]
+                [
+                    _record(
+                        1024,
+                        database_name="prod",
+                        document_type="Term",
+                        content="revenue by region",
+                        label="Term",
+                        seed=1,
+                    )
+                ]
             )
             params = EmbedParams(
                 embed_invoke_url="http://unused", model_name="m", api_key="k"
             )
             rev = Retriever(vdb, params)
             hits = rev.query(
-                "revenue by region", top_k=1, vdb_kwargs={"where": {"database_name": "prod"}}
+                "revenue by region",
+                top_k=1,
+                vdb_kwargs={"where": {"database_name": "prod"}},
             )
             assert len(hits) == 1
             assert hits[0]["text"] == "revenue by region"
-            sent = cf.vector_indexes._by_name["semantic_layer"].queries[-1]["filter"]
-            assert sent == {"database_name": {"eq": "prod"}}
+            sent = cf.vectorize.indexes._by_name["semantic_layer"].queries[-1]["filter"]
+            assert sent == {"database_name": {"$eq": "prod"}}
 
 
 # ---------------------------------------------------------------------------
@@ -372,8 +600,14 @@ def test_recall_matches_brute_force_oracle():
         vdb = _vdb(cf, dimension=dim)
         vdb.create_index()
         recs = [
-            _record(dim, database_name="prod", document_type="Term",
-                    content=f"doc {i}", label="Term", seed=1000 + i)
+            _record(
+                dim,
+                database_name="prod",
+                document_type="Term",
+                content=f"doc {i}",
+                label="Term",
+                seed=1000 + i,
+            )
             for i in range(n_docs)
         ]
         for i, rec in enumerate(recs):
@@ -387,17 +621,47 @@ def test_recall_matches_brute_force_oracle():
             assert _brute_force_top1(docs, query) == i
 
 
+def test_retrieval_resolves_existing_index_without_prior_write():
+    # A fresh, read-only VDB (e.g. built by get_data_vdb for a Retriever)
+    # must query an index that already exists in Cloudflare, with no
+    # create_index/write_to_index call in this process.
+    cf = _FakeCloudflare()
+    cf.vectorize.indexes.create(
+        account_id="acct-test", name="semantic_layer", config={}
+    )
+    cf.vectorize.indexes._by_name["semantic_layer"].upsert(
+        b'{"id": "vz-x", "values": [0.0],'
+        b' "metadata": {"content": "hi", "database_name": "prod"}}'
+    )
+    with _patch_client(cf):
+        vdb = _vdb(cf)  # never calls create_index / write_to_index
+        hits = vdb.retrieval([[0.0]], top_k=1)[0]
+        assert hits[0]["text"] == "hi"
+        assert hits[0]["metadata"]["database_name"] == "prod"
+
+    # Missing index -> empty results, no crash, nothing created.
+    cf2 = _FakeCloudflare()
+    with _patch_client(cf2):
+        vdb2 = _vdb(cf2)
+        assert vdb2.retrieval([[0.0]], top_k=1) == [[]]
+        assert cf2.vectorize.indexes.created == []
+
+
 def _run():
     tests = [
         test_write_retrieval_roundtrip,
         test_catalog_id_is_stable_across_reembeds,
         test_delete_by_database_removes_only_that_database,
+        test_delete_by_database_multi_round_over_top_k_cap,
+        test_delete_by_database_surfaces_query_failure,
+        test_delete_ids_batches_at_api_limit,
         test_metadata_filter_format_is_dict,
         test_where_is_forwarded_as_vectorize_filter,
         test_list_where_becomes_vectorize_in,
         test_hit_shape_matches_pgvector_contract,
         test_retriever_forwards_where_to_vectorize,
         test_recall_matches_brute_force_oracle,
+        test_retrieval_resolves_existing_index_without_prior_write,
     ]
     for t in tests:
         t()

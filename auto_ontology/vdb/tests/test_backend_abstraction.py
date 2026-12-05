@@ -75,13 +75,14 @@ def test_extract_text_falls_back_in_order():
 
 
 def test_filter_conversion():
+    # Vectorize requires $-prefixed operators; bare eq is rejected (40030).
     assert _to_filter(None) is None
-    assert _to_filter({"database_name": "prod"}) == {"database_name": {"eq": "prod"}}
-    assert _to_filter({"label": ["A", "B"]}) == {"label": {"in": ["A", "B"]}}
+    assert _to_filter({"database_name": "prod"}) == {"database_name": {"$eq": "prod"}}
+    assert _to_filter({"label": ["A", "B"]}) == {"label": {"$in": ["A", "B"]}}
     # Mixed.
     assert _to_filter({"database_name": "prod", "label": ["A"]}) == {
-        "database_name": {"eq": "prod"},
-        "label": {"in": ["A"]},
+        "database_name": {"$eq": "prod"},
+        "label": {"$in": ["A"]},
     }
 
 

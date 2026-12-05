@@ -2,7 +2,7 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Local ingest: docker-compose Postgres source → pgvector embeddings store.
+"""Local ingest: docker-compose Postgres source → embeddings store.
 
 Run after ``docker compose up -d`` and ``dev_tools.fixtures.seed_local_postgres``.
 
@@ -30,7 +30,7 @@ logger = logging.getLogger("dev_tools.local_ingest")
 
 
 def run_ingest(connection_string: str) -> None:
-    """Ingest the catalog, embed it, and write the embeddings to pgvector."""
+    """Ingest the catalog, embed it, and write the embeddings to the VDB."""
     connector = create_connector(connection_string)
     database_name = connector.database_name
 
@@ -39,13 +39,14 @@ def run_ingest(connection_string: str) -> None:
     embed_rows = CatalogEmbeddingRowsOp(database_name=database_name)(schema_data)
     result_df = batch_embed(embed_rows, get_embed_params())
 
-    # PostgresVDB.__init__ wipes existing rows for `database_name` before we
-    # re-ingest, so the store starts clean for this database.
+    # The store wipes/replaces existing rows for `database_name` before we
+    # re-ingest (PostgresVDB deletes; VectorizeVDB re-upserts the same
+    # deterministic ids), so the store starts clean for this database.
     vdb = get_data_vdb(database_name=database_name)
 
     if result_df is not None and not result_df.empty:
         written = write_embedded_rows(vdb, result_df)
-        logger.info("Tabular ingest: %d rows written to pgvector.", written)
+        logger.info("Tabular ingest: %d rows written to the data VDB.", written)
     else:
         logger.info("Tabular ingest: no rows produced.")
 

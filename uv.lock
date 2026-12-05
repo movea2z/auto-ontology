@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12, <3.14"
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'win32'",
@@ -254,6 +254,9 @@ dependencies = [
 kumo = [
     { name = "kumo-relational-client", extra = ["relational"] },
 ]
+vectorize = [
+    { name = "cloudflare" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -269,6 +272,7 @@ release = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.19.1" },
     { name = "apache-ossie-nvidia-auto-ontology", git = "https://github.com/apache/ossie-converters.git?subdirectory=nvidia&rev=cb4b46b97bcdb9f2685ef2f7023b9134a4426da2" },
+    { name = "cloudflare", marker = "extra == 'vectorize'", specifier = ">=5.11.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
     { name = "databricks-sql-connector", extras = ["pyarrow"], specifier = ">=4.4.0" },
     { name = "duckdb", specifier = ">=1.5.5" },
@@ -306,7 +310,7 @@ requires-dist = [
     { name = "trino", specifier = ">=0.339.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
 ]
-provides-extras = ["kumo"]
+provides-extras = ["kumo", "vectorize"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -461,6 +465,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c7/0e/7fa0ef50764b67090eca4114772a2abf8b6148198475e54c660b97caeee6/click-8.5.0.tar.gz", hash = "sha256:ba0d2089de75ea0310e2dde03160e6ca10009947fb95a182f9b54021bb272e34", size = 382235, upload-time = "2026-08-26T13:33:14.56Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/58/50/6c0d534c5f134586a8e1ba4e330569e32f057e33372ae556463212fb4cd3/click-8.5.0-py3-none-any.whl", hash = "sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360", size = 125251, upload-time = "2026-08-26T13:33:12.928Z" },
+]
+
+[[package]]
+name = "cloudflare"
+version = "5.11.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "distro" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "sniffio" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/65/44/83a3c95ae37ab969f21d5afa753c4056deddc81c882f79b87811fcd8db9d/cloudflare-5.11.0.tar.gz", hash = "sha256:672ad748a498e3b2dc64aa3a8c370c858b3b44c913b994915bc83db0f0496bb3", size = 3916354, upload-time = "2026-12-01T20:20:00.946Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9e/e0/4b6b2756c1bc69eb3ee158d74b0f3d41d580286aa94bb4cb8150e46f8f95/cloudflare-5.11.0-py3-none-any.whl", hash = "sha256:8bad55d00776eb30c63d1cd34b519fee71477894a4dcf529210fb896a43acb75", size = 8156217, upload-time = "2026-12-01T20:19:58.853Z" },
 ]
 
 [[package]]

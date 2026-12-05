@@ -1,16 +1,17 @@
 # Auto-Ontology — Cloudflare-Native Rewrite Plan
 
-> Status: **Prototype, not deployed.** Target frontend and gateway on Workers;
-> retain Python Containers where required and minimize external PostgreSQL use.
+> **Status: Workers deployed (2026-12-05).** Frontend + gateway Workers are live and
+> sign-in is verified end-to-end; Python agent/ingest runtimes still target Containers
+> (Tier-2 e2e open — container→DB gap). Minimize external PostgreSQL use where practical.
 
 > **Dimension strategy resolved (2026-12-05):** embeddings are truncated to **1,024
 > dimensions** (Matryoshka; `EmbedParams.dimensions`, `c4d9670c`), which fits both
 > Vectorize's 1,536 cap and pgvector's 2,000-dimension plain-`vector` HNSW cap. The
 > pgvector `halfvec` workaround is removed; both backends store the same float32
-> 1,024-dim vectors. Cutover remains gated on: a live probe of `dimensions=1024`
-> (needs a valid EMBED_API_KEY — a placeholder returns 403), Vectorize provisioning,
-> and recall measurement. The prototype also needs live API and deletion validation
-> before it can be treated as a drop-in replacement. See
+> 1,024-dim vectors. Live probe, Vectorize provisioning, recall measurement, and the live
+> deletion round-trip (Phase 2 task 11) are all DONE (2026-12-05); two Vectorize API limits
+> were found and fixed en route (query `top_k` max 100, `delete_by_ids` max 100 ids). Only
+> semantic compile (LLM-blocked) remains before treating this as a drop-in replacement. See
 > [Vectorize limits](https://developers.cloudflare.com/vectorize/platform/limits/).
 
 ## 0. Verdict
@@ -21,8 +22,9 @@ native-driver dependencies are migrated. The catalog currently needs PostgreSQL
 and pgvector; use Cloudflare-native storage for frontend state where practical
 only after removing the Python backend's direct dependencies on that state.
 
-Vectorize is not a drop-in replacement for the current embeddings; keep pgvector
-until the dimension and retrieval-validation blockers above are resolved.
+Vectorize retrieval is validated at 1,024 dims (recall gate passed, Phase 2 task 13) and
+deletion round-trip is proven live (Phase 2 task 11), but the default backend stays `postgres`
+until semantic compile lands.
 
 ---
 
@@ -33,7 +35,7 @@ until the dimension and retrieval-validation blockers above are resolved.
 | Edge API & Auth | Needs global distribution | Workers; Better Auth storage migration remains open |
 | Agent Runtime | Existing subprocess-based Python execution | **Containers (Python)** bound to **Durable Objects** |
 | Catalog Graph | Existing PostgreSQL schema and SQLAlchemy DAL | Managed Postgres while a native migration is unimplemented |
-| Semantic Search | 1,024-dimensional embeddings (Matryoshka truncation of the model's 2,048) | Both backends store identical float32 vectors; Vectorize cutover pending provisioning + recall validation |
+| Semantic Search | 1,024-dimensional embeddings (Matryoshka truncation of the model's 2,048) | Both backends store identical float32 vectors; Vectorize provisioned + recall-validated 2026-12-05 |
 | Ingestion Engine | Native drivers, continuous daemons | **Cron → Queue → Container** (stateless batch pollers) |
 | Unstructured Assets | High egress on external buckets | **R2** |
 | Sessions / caches / rate limits | — | **D1 / KV** |
@@ -113,14 +115,14 @@ Ingestion:
 
 | Phase | Status | Tasks |
 | --- | --- | --- |
-| Phase 0 — Decisions & procurement | **Partial** | 1–3 done; 4 strategy resolved (1,024-dim truncation); live probe pending a valid EMBED_API_KEY |
+| Phase 0 — Decisions & procurement | **Done** | 1–3 done; 4 DONE (1,024-dim truncation; live probe verified with opencode Go embeddings) |
 | Phase 1 — Storage layer | **Prototype done** | 6 satisfied by existing schema; provisioning moved to Phase 7 |
-| Phase 2 — Catalog graph migration | **~90% done** | 8 DONE; 9 interface DONE; 11–13 remaining (pending live Vectorize) |
+| Phase 2 — Catalog graph migration | **~95% done** | 8–9, 12–13 DONE (live ingest, Retriever contract, recall gate); 11 data ingest + deletion round-trip DONE (two Vectorize API limits fixed: top_k≤100, delete batch≤100); semantic compile blocked on LLM |
 | Phase 3 — Agent runtime | **Prototype done** | 10–13: gateway prototype committed; deployed validation OPEN |
-| Phase 4 — Frontend (vinext) | **Prototype done** | 14 DONE; 15 restored, deployed verification OPEN; 16 OPEN; 17 prototype |
+| Phase 4 — Frontend (vinext) | **Prototype done** | 14 DONE; 15 DONE (deployed auth sweep: unauth 307/401, auth 200×5); 16 deployed connectivity VERIFIED; 17 prototype |
 | Phase 5 — Ingestion | **Not started** | 16–17 not started |
 | Phase 6 — Verify & cut over | **Not started** | 18–19 not started |
-| Phase 7 — Deployment | **Not started** | 1–7 not started |
+| Phase 7 — Deployment | **Mostly done** | 1–4, 6 DONE (Hyperdrive, Vectorize, KV, secrets, gateway+frontend deployed, re-embed + recall); 5 partial (Tier-2 open); 7 not started |
 
 
 
@@ -129,14 +131,15 @@ Ingestion:
 2. Lock agent-runtime decision: **Container + DO** (keeps Python LangGraph) — recommended.
 3. Decide container lifecycle policy: override `sleepAfter` for HITL; set `max_age` strategy for
    Hyperdrive on write-sensitive catalog reads.
-4. **Vectorize dimension fit — strategy resolved:** Cloudflare's documented maximum is 1,536;
+4. **Vectorize dimension fit — DONE (2026-12-05):** Cloudflare's documented maximum is 1,536;
    the model emits 2,048. Selected strategy: request **1,024 dimensions** from the embedder
    (`EmbedParams.dimensions`, Matryoshka truncation; `c4d9670c`). The pgvector store is
    aligned: plain `vector(1024)` + plain HNSW `vector_cosine_ops` (`halfvec` workaround
    removed), and `vector_size` defaults to the embedder's dimension, pinned by a
-   consistency test. Remaining: a live probe that the endpoint honors `dimensions=1024`
-   (blocked: placeholder EMBED_API_KEY → 403) and recall measurement after re-embedding
-   (Phase 5/6). Cosine is supported.
+   consistency test. Live probe **done**: opencode Go embeddings (`qwen3-embedding-8b`)
+   honor `dimensions=1024` (unit-norm verified); 171 pagila rows embedded + ingested into
+   live Vectorize `data_objects_layer`. Remaining: recall measurement (Phase 2 task 13).
+   Cosine is supported.
 
 ### Phase 1 — Storage layer
 Storage wiring is prototype-complete (see §5a): `vdb/base.py`, `vdb/vectorize.py`, `vdb/postgres.py`,
@@ -183,17 +186,20 @@ calls `embedder.vdb.create_index()` (`semantic/pipeline.py:214`); the data layer
 
 > Task 10 (Provision Vectorize) is a deployment action — moved to **Phase 7** (§4 Phase 7).
 
-11. **Pending live Vectorize (Phase 7 provisioning).** The 1,024-dim strategy is selected
-    and implemented consistently for indexing and queries; run
-    `compile_semantic_layer` + data-layer ingest. Verify catalog IDs and complete deletion
-    against the live Vectorize API; current prototype deletion is not validated.
-12. **Integration-validate the switch.** Run the `Retriever` against Vectorize with a live DB and
-    confirm the `metadata_filter_format = "dict"` → Vectorize `where`-filter contract end-to-end
-    (beyond the offline unit tests in `vdb/tests/`).
-13. **Recall comparison.** Vectorize float32 retrieval recall vs. the pgvector baseline
-    (also plan task 19) — now plain `vector` float32 at the same 1,024 dimensions (the
-    `halfvec` workaround is removed), so the comparison is float32-vs-float32 at identical
-    dims. Regressions here are the gate for cutting over the switch.
+11. **Live Vectorize — data ingest + deletion DONE (2026-12-05).** 171/171 pagila rows ingested
+    into `data_objects_layer`; catalog IDs, metadata indexes, and `$eq`/`$in` filters verified
+    live. `delete_by_database` round-trip proven: two API limits fixed (query `top_k` max 100 —
+    error 40011, was silently swallowing every listing query; `delete_by_ids` max 100 ids —
+    error 40007), multi-round delete loop added; live proof: probe rows written → deleted →
+    `total_count` 173→171. `compile_semantic_layer` remains BLOCKED on the LLM chat path
+    (NVIDIA endpoint 403; Go chat needs a session header).
+12. **Integration-validate the switch — DONE (2026-12-05).** Live `Retriever` against Vectorize
+    with the live pagila corpus: backend `VectorizeVDB`, `metadata_filter_format = "dict"` →
+    `where`-filter contract confirmed for scalar (`$eq`), list (`$in`), and negative filters.
+13. **Recall comparison — DONE (2026-12-05).** Identical stored 1,024-dim float32 corpus
+    (read back from Vectorize via `get_by_ids`) vs pgvector HNSW baseline + NumPy oracle:
+    recall@1/@5/@10 = 1.0000 both backends, @3 = 0.9855 vs 1.0000 (one rank-3↔4 swap),
+    top-1 agreement 23/23. No regression — the cutover gate passes.
 
 ### Phase 3 — Agent runtime (Container + DO)
 10. Package FastAPI + LangGraph into a Docker image (Python + deps).
@@ -222,11 +228,13 @@ calls `embedder.vdb.create_index()` (`semantic/pipeline.py:214`); the data layer
     `.gitignore` ignores `/dist`, `.vinext`, `.cloudflare`. Verified: `tsc --noEmit` and
     `vite build` (`build:vinext`) both exit 0.
 
-15. **Frontend data routes — restored, deployed verification OPEN.** `acronyms`,
+15. **Frontend data routes — restored; deployed verification DONE (2026-12-05).** `acronyms`,
     `analytics`, `conversations`, `custom-prompts`, and `configurations/*`
     execute their permission-gated Prisma operations in the frontend again.
     They use the shared Postgres schema until the coordinated D1 migration.
-    Local Workers preview verified authenticated conversation creation and
+    Deployed sweep via curl: unauthenticated `/` → 307 `/login`, all five routes → 401;
+    authenticated (Better Auth curl sign-in, session cookie) all five → 200 with valid
+    payloads. Local Workers preview had verified authenticated conversation creation and
     readback, and rejected an unauthenticated read.
 
 16. **Authentication and storage — OPEN.** Better Auth and frontend-owned
@@ -257,8 +265,8 @@ calls `embedder.vdb.create_index()` (`semantic/pipeline.py:214`); the data layer
 ### Phase 6 — Verify & cut over
 18. Test agent streaming + HITL across the 10-min inactivity boundary; confirm state survives
     container restart.
-19. Catalog read-after-write freshness tests under Hyperdrive TTLs; retrieval-recall vs. old
-    pgvector baseline.
+19. Catalog read-after-write freshness tests under Hyperdrive TTLs (not started);
+    retrieval-recall vs. old pgvector baseline — DONE 2026-12-05 (Phase 2 task 13).
 
 Rollout with rollback to the old Helm/Compose stack (task 20) is a deployment action — moved to
 **Phase 7** (§4 Phase 7).
@@ -283,8 +291,8 @@ scattered across the build phases.
    `CONTAINER_ENABLE_INTERNET` for LLM/embedding egress.
 5. **Deploy the Worker gateway** (`wrangler deploy`) and run `workers/smoke-test.sh` (Tier 1
    health/401, Tier 2 SSE e2e) and `workers/provision-vectorize.sh`.
-6. **Re-embed into Vectorize** and run the recall comparison vs. the pgvector baseline (task 13 /
-   Phase 6 task 19) — regressions here gate the cutover.
+6. **Re-embed into Vectorize — DONE (2026-12-05).** 171 rows embedded + ingested (1,024-dim
+   cosine); recall comparison passed (Phase 2 task 13) — the cutover gate is clear.
 7. **Rollout with rollback** (task 20): cut over traffic to the Cloudflare stack and keep the
    ability to roll back to the old Helm/Compose stack.
 
