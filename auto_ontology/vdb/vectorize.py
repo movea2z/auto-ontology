@@ -151,7 +151,7 @@ class VectorizeVDB(VDBBackend):
         indexes.create(
             account_id=account_id,
             name=self.index_name,
-            config={"dimension": self.dimension, "metric": self.metric},
+            config={"dimensions": self.dimension, "metric": self.metric},
         )
 
     def _ensure_metadata_indexes(self, cf, account_id: str) -> None:
